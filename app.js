@@ -185,6 +185,10 @@ function sortedKids(list, parent) {
 // Done-ring for a block heading.
 function ring(done, total) {
   var f = total ? done / total : 0;
+  // All done: a filled green circle with a check, and "3/3 · All done" in green
+  if (total && done === total) return '<svg class="ring" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7.25" fill="var(--done)"/>' +
+    '<path d="M4.8 8.3l2.1 2.1 4.3-4.6" fill="none" stroke="var(--bg)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>' +
+    '<span class="ringtxt alldone">' + done + '/' + total + ' · All done</span>';
   return '<svg class="ring" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="var(--line)" stroke-width="2.5"/>' +
     '<circle cx="8" cy="8" r="6" fill="none" stroke="var(--done)" stroke-width="2.5" stroke-dasharray="' + (37.7 * f).toFixed(1) + ' 37.7" transform="rotate(-90 8 8)"/></svg>' +
     '<span class="ringtxt">' + done + '/' + total + '</span>';
@@ -697,7 +701,7 @@ function dayView(date) {
     var ctl = isCatBlock ? '<span class="ctl"><button data-act="grp" data-k="' + k + '" title="Show subheadings for subcategories in this block">' + (grouped ? 'Ungroup' : 'Group by subcategory') + '</button><button data-act="up" data-k="' + k + '" aria-label="Move block up">↑</button><button data-act="down" data-k="' + k + '" aria-label="Move block down">↓</button></span>' :
       (k === 'carried' ? '<span class="ctl"><button data-act="carryall">Move all to ' + (date === S.today ? 'tomorrow' : 'today') + '</button></span>' : '');
     html += '<div class="block" data-key="' + k + '" data-drop="block" data-cat="' + (isCatBlock ? k : '') + '"' + (isCatBlock ? ccStyle(catColor(S.tasks[k])) : '') + '><div class="bh">' +
-      '<span>' + esc(g.title) + '</span>' + (isCatBlock ? ring(doneN, total) : '') + (isCatBlock && g.list.length && g.list.every(function (t) { return t.state === 'done'; }) ? '<span class="alldone">All done ✓</span>' : '') + ctl + '</div><ul class="tasks">';
+      '<span>' + esc(g.title) + '</span>' + (isCatBlock ? ring(doneN, total) : '') + ctl + '</div><ul class="tasks">';
     // With "Group by subcategory" on: tasks sorted under a subheading per subcategory (path below the top category).
     var rows = g.list, lastSub = null;
     if (grouped) rows = g.list.slice().sort(function (a, b) { var x = subPath(a), y = subPath(b); return x === y ? 0 : (x === '' ? -1 : y === '' ? 1 : (x < y ? -1 : 1)); });
@@ -811,7 +815,7 @@ function renderTriage() {
       '<span class="meta">' + esc(x.why) + (c ? ' · ' + esc(pathText(t)) : '') + (t.deadline && x.why.indexOf('ue ') === -1 ? ' · due ' + esc(shortDate(t.deadline)) : '') + '</span></div></div>' +
       (!c ? '<label class="meta rv-cat">Category <select data-tgcat="' + t.id + '"><option value="">(none)</option>' + categories(t.list).map(function (k) { return '<option value="' + k.t.id + '">' + '· '.repeat(k.depth) + esc(k.t.text) + '</option>'; }).join('') + '</select></label>' : '') +
       '<div class="row">' +
-      '<button class="btn pri" data-tg="today" data-id="' + t.id + '">' + (t.day === S.today ? 'Keep today' : 'Today') + '</button><button class="btn" data-tg="tomorrow" data-id="' + t.id + '">Tomorrow</button><button class="btn" data-tg="mon" data-id="' + t.id + '">Next Mon</button>' +
+      '<button class="btn pri" data-tg="today" data-id="' + t.id + '">' + (t.day === S.today ? 'Keep today' : 'Today') + '</button><button class="btn" data-tg="tomorrow" data-id="' + t.id + '">Tomorrow</button><button class="btn" data-tg="mon" data-id="' + t.id + '">Next Mon</button><button class="btn" data-tg="weekend" data-id="' + t.id + '">Weekend</button>' +
       dIn('data-tgdate="' + t.id + '" data-ok="tg" aria-label="Pick a day"', '', 'Day') + '<button class="btn" data-dateok>OK</button><button class="btn" data-tg="nodate" data-id="' + t.id + '">No date</button>' +
       '<button class="btn" data-tg="done" data-id="' + t.id + '">Done</button>' + (t.carried || (t.day && t.day < S.today) ? '<button class="btn" data-tg="doneprev" data-id="' + t.id + '" title="Ticked off as done on ' + esc(shortDate(prevWorkday())) + '">' + prevWorkdayLabel() + '</button>' : '') + '<button class="btn warn" data-tg="delete" data-id="' + t.id + '">Delete</button><button class="linkbtn" data-tg="skip" data-id="' + t.id + '">Skip</button></div></div>';
   }).join('') : '<div class="empty rv-empty">All reviewed ✓</div>';
@@ -822,7 +826,7 @@ function renderTriage() {
     '<div class="rv-grid"><div class="rv-days">' +
     '<div class="rv-meet"><h4>Meetings today</h4><div class="row"><input type="time" id="rv_mt_time" aria-label="Starts"><input type="time" id="rv_mt_end" aria-label="Ends (optional)"><input type="text" id="rv_mt_text" placeholder="Meeting"><button class="btn pri" data-tg="meet">Add</button></div></div>' +
     left + '</div><div class="rv-side">' +
-    (nSel ? '<div class="rv-bulk"><b>' + nSel + ' selected:</b><button class="btn" data-tgbulk="today">Today</button><button class="btn" data-tgbulk="tomorrow">Tomorrow</button><button class="btn" data-tgbulk="mon">Next Mon</button><button class="btn" data-tgbulk="nodate">No date</button><button class="btn" data-tgbulk="doneprev">' + prevWorkdayLabel() + '</button><button class="btn" data-tgbulk="done">Done</button><button class="btn warn" data-tgbulk="delete">Delete</button><button class="linkbtn" data-tgbulk="clear">Clear</button></div>' :
+    (nSel ? '<div class="rv-bulk"><b>' + nSel + ' selected:</b><button class="btn" data-tgbulk="today">Today</button><button class="btn" data-tgbulk="tomorrow">Tomorrow</button><button class="btn" data-tgbulk="mon">Next Mon</button><button class="btn" data-tgbulk="weekend">Weekend</button><button class="btn" data-tgbulk="nodate">No date</button><button class="btn" data-tgbulk="doneprev">' + prevWorkdayLabel() + '</button><button class="btn" data-tgbulk="done">Done</button><button class="btn warn" data-tgbulk="delete">Delete</button><button class="linkbtn" data-tgbulk="clear">Clear</button></div>' :
       (items.length > 1 ? '<div class="rv-bulk meta"><button class="linkbtn" data-tgbulk="all">Select all</button></div>' : '')) +
     '<div class="rv-list">' + right + bumpedNote() + '</div></div></div></div>';
   document.body.appendChild(d);
@@ -866,6 +870,8 @@ function triageAct(a, val, id, ids) {
     // Done on the last working day: the task is ticked off on that day (it counts there in the done log)
     else if (a === 'doneprev') { var pw = prevWorkday(); list.push([x, Object.assign({ state: 'done', day: pw, carried: '', done_at: pw + 'T16:00:00' }, extra)]); }
     else if (a === 'delete') list.push([x, null]);
+    // Weekend: "This weekend (either day)" of the coming weekend (today if it's Saturday or Sunday)
+    else if (a === 'weekend') { var w = dow(S.today); list.push([x, Object.assign({ day: w === 6 || w === 0 ? S.today : addDays(S.today, 6 - w), carried: '', span: 'weekend' }, extra)]); }
     else if (day !== undefined) list.push([x, Object.assign({ day: day, carried: '', span: '' }, extra)]);
   });
   if (list.length) change(list);

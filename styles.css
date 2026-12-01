@@ -356,7 +356,7 @@ li.details.l1 { margin-left: 64px; } li.details.l2 { margin-left: 92px; } li.det
 .triagebar b { color: var(--ink); }
 .ring { width: 16px; height: 16px; flex: none; }
 .ringtxt { font-size: 0.78rem; color: var(--faint); letter-spacing: 0; text-transform: none; font-weight: 700; font-variant-numeric: tabular-nums; }
-.alldone { color: var(--done); letter-spacing: 0; text-transform: none; font-weight: 700; font-size: 0.8rem; }
+.ringtxt.alldone { color: var(--done); }
 .block[style*="--cc"] > .bh { border-left: 4px solid var(--cc); padding-left: 10px; }
 .fold { background: none; border: 0; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; cursor: pointer; padding: 0; display: flex; gap: 8px; align-items: center; text-align: left; }
 .fold .car { display: inline-block; color: var(--faint); transition: transform .15s; font-size: 0.8em; }
