@@ -697,3 +697,27 @@ html[data-mode="light"] { --c-daynum: #111111; --c-notecol: #9AA0AC; --c-weekend
   .c-wnote { font-size: .68rem; }
 }
 @media print { .app.calmode .c-add, .app.calmode .c-more-btn { display: none !important; } }
+/* ---- Calendar on the task pages (patch 24): quiet box with a coloured band on the left ---- */
+.c-bd { display: inline-flex; align-items: flex-start; gap: 5px; max-width: 100%; min-width: 0; box-sizing: border-box; font-size: .86rem; line-height: 1.3; padding: 2px 9px; border: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: 4px; background: color-mix(in srgb, var(--surface2) 40%, transparent); color: var(--ink); cursor: pointer; text-align: left; }
+.c-bd .c-tx { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.c-bd strong { font-weight: 800; }
+.c-bd.dl { border: 1.5px solid; background: transparent; }
+.c-bd.dn { border-color: var(--line) !important; color: var(--muted); }
+.c-bd.dn .c-tx { text-decoration: line-through; }
+.c-bd .c-tick { width: 13px; height: 13px; margin-top: 2px; }
+.c-bd .c-tick svg { width: 10px; height: 10px; }
+.c-row2 { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; }
+.c-addl { color: var(--faint); font-weight: 700; font-size: .84rem; cursor: pointer; }
+.c-addl:hover { color: var(--ink); }
+/* In day columns and the Replan day boxes: one per line, cut with "…" so columns never get wider */
+.c-cal { display: grid; gap: 3px; padding-bottom: 6px; margin-bottom: 4px; border-bottom: 1px dashed var(--line); min-width: 0; }
+.c-cal .c-bd { display: flex; width: 100%; font-size: .74rem; padding: 1px 6px; }
+.c-cal .c-bd .c-tx { white-space: nowrap; }
+.dbox .c-cal .c-bd, .dbox .c-cal .c-bd span { color: var(--ink); font-size: .74rem; }
+.dbox .c-cal .c-bd.dn, .dbox .c-cal .c-bd.dn span { color: var(--muted); }
+.dbox .c-cal span.c-tick { display: inline-grid; width: 12px; height: 12px; }
+.dbox, .dropcol { min-width: 0; }
+.wkend.plain .c-cal { display: flex; flex-wrap: wrap; gap: 6px 8px; border-bottom: 0; padding: 8px 0 4px; }
+.wkend.plain .c-cal .c-bd { display: inline-flex; width: auto; font-size: .86rem; padding: 2px 9px; }
+@media print { .calblock { display: none !important; } }
+.wcol .c-cal .c-bd .c-tx, .pcol .c-cal .c-bd .c-tx { white-space: normal; overflow-wrap: anywhere; }

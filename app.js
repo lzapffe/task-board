@@ -497,6 +497,7 @@ function renderTop() {
     (S.view === 'day' ? '<button class="btn rpbtn" data-act="replan" title="Plan the rest of this week again">Replan week</button><button class="iconbtn" data-act="print" aria-label="Print" title="Print (A4)">⎙</button>' : '') +
     '<button class="iconbtn" data-act="reload" aria-label="Reload" title="Reload from the sheet">↻</button>' +
     '<input class="search" id="search" placeholder="Search all lists  /" autocomplete="off">' +
+    (S.view === 'week' ? CAL.weekSwitch() : '') +   // Week view: Show/Hide calendar (patch 24)
     '<span class="savestate" id="savestate"></span></div>';
 }
 function setTopHeight() { var t = $('top'); if (t) document.documentElement.style.setProperty('--toph', t.offsetHeight + 'px'); }
@@ -659,7 +660,7 @@ function dayView(date) {
   var events = tasks.filter(function (t) { return t.kind === 'event'; }).sort(function (a, b) { return a.time < b.time ? -1 : 1; });
   var ord = orderIndex();
   var onDay = {}; tasks.forEach(function (t) { onDay[t.id] = true; });
-  var html = '<div class="printhead"><h2>' + esc(longDate(date)) + '</h2><p>' + events.map(function (e) { return '<b>' + timeText(e.time) + '</b> ' + esc(e.text); }).join(' · ') + '</p></div>';
+  var html = '<div class="printhead"><h2>' + esc(longDate(date)) + '</h2><p>' + CAL.printLine(date) + '</p></div>';   // the day's calendar (patch 24)
 
   // Morning review bar (today only): carried-over and unsorted tasks not yet reviewed
   if (date === S.today && !S.triage) {
@@ -673,10 +674,12 @@ function dayView(date) {
   if (musts.length) html += '<div class="muststrip"><span class="lbl">Must do' + (date === S.today ? ' today' : '') + '</span>' +
     musts.map(function (t) { return '<button class="mchip' + (t.state === 'done' ? ' done' : '') + '" data-act="hit" data-id="' + t.id + '">' + esc(t.text) + '</button>'; }).join('') + '</div>';
 
-  // Fixed times
+  // Calendar (patch 24, replaces Fixed times): the day's events side by side, wrapping to a new row when needed
   // (hidden when empty, unless guidance texts are on)
-  if (events.length || guide()) html += '<div class="block fixedblock"><div class="bh">Fixed times</div><div class="fixed">' +
-    (events.length ? events.map(function (e) { return '<div class="ev"><b>' + timeText(e.time) + '</b>' + linkify(e.text) + '<button data-act="menu" data-id="' + e.id + '" aria-label="Edit">⋯</button></div>'; }).join('') : '<span class="empty">Nothing fixed. Add one with a time, like "Meeting 13:00".</span>') + '</div></div>';
+  var calh = CAL.chips(date);
+  if (calh || guide()) html += '<div class="block calblock"><div class="bh">Calendar</div><div class="c-row2">' +
+    (calh || '<span class="empty">Nothing in the calendar. Add one with a time, like "Meeting 13:00".</span>') +
+    (CAL.connected() ? '<span class="c-addl" role="button" tabindex="0" data-c="add" data-day="' + date + '">+ Add</span>' : '') + '</div></div>';
 
   // Group the day's tasks: carried over, not sorted yet, then one block per top category.
   // Done tasks stay where they are in their block (faded and struck through).
@@ -855,11 +858,11 @@ function triageAct(a, val, id, ids) {
   var tr = S.triage; if (!tr) return;
   if (a === 'close') { S.triage = null; renderTriage(); render(); return; }
   if (a === 'meet') {
-    // Adds a meeting to today's Fixed times
+    // Adds a meeting to today's calendar (patch 24; used to be Fixed times)
     var mt = $('rv_mt_time').value, me = $('rv_mt_end').value, mx = $('rv_mt_text').value.trim();
     if (!mt || !mx) { toast('Add a start time and a name'); return; }
-    change([[newId(), { list: 'main', parent: '', kind: 'event', pos: String(Date.now()), text: mx, day: S.today, time: mt + (me ? '-' + me : ''), state: 'open', source: 'App' }]]);
-    toast('Added to Fixed times'); renderTriage();
+    if (!CAL.quick(S.today, mt + (me ? '-' + me : ''), mx)) return;
+    renderTriage();
     setTimeout(function () { var f = $('rv_mt_text'); if (f) f.focus(); }, 30);
     return;
   }
@@ -957,8 +960,10 @@ function weekView() {
   var mon = mondayOf(S.date), html = '<div class="week">';
   for (var i = 0; i < 7; i++) {
     var d = addDays(mon, i);
-    var ts = all().filter(function (t) { return (isTask(t) || t.kind === 'event') && onDay(t, d); }).sort(function (a, b) { return (a.kind === 'event' ? 0 : 1) - (b.kind === 'event' ? 0 : 1) || (a.time < b.time ? -1 : 1); });
-    html += '<div class="wcol' + (d === S.today ? ' today' : '') + '" data-drop="day" data-day="' + d + '"><h3 data-act="goday" data-d="' + d + '">' + shortDate(d) + '<em>' + ts.filter(isTask).length + '</em></h3>' +
+    // With "Show calendar" on, the day's events (and old fixed times) sit at the top of the column (patch 24)
+    var calOn = CAL.weekOn() && CAL.connected();
+    var ts = all().filter(function (t) { return (isTask(t) || (t.kind === 'event' && !calOn)) && onDay(t, d); }).sort(function (a, b) { return (a.kind === 'event' ? 0 : 1) - (b.kind === 'event' ? 0 : 1) || (a.time < b.time ? -1 : 1); });
+    html += '<div class="wcol' + (d === S.today ? ' today' : '') + '" data-drop="day" data-day="' + d + '"><h3 data-act="goday" data-d="' + d + '">' + shortDate(d) + '<em>' + ts.filter(isTask).length + '</em></h3>' + (calOn ? CAL.stack(d) : '') +
       ts.map(function (t) { var n = colorOf(t), bk = t.day !== d; return '<div class="wt' + (t.must ? ' must' : '') + (t.state === 'done' ? ' done' : '') + (t.kind === 'event' ? ' ev' : '') + (bk ? ' bk' : '') + '" draggable="' + (bk ? 'false' : 'true') + '" data-id="' + t.id + '" data-act="menu"' + (bk ? ' title="Backup day: only if not done ' + esc(shortDate(t.day)) + '"' : '') + (n ? ' style="border-left:3px solid var(--t' + n + 't)"' : '') + '>' + (t.time ? timeText(t.time) + ' ' : '') + esc(t.text) + (bk ? ' (backup)' : '') + '</div>'; }).join('') + '</div>';
   }
   return html + '</div>';
@@ -969,7 +974,7 @@ function weekendSat() { var d = S.date; var w = dow(d); return w === 6 ? d : (w 
 function weekendView() {
   var sat = weekendSat(), sun = addDays(sat, 1);
   function col(title, list, drop) {
-    return '<div class="wcol' + (drop.wide ? ' wide' : '') + '" data-drop="' + drop.kind + '" data-day="' + drop.day + '" data-wk="' + drop.key + '"><h3>' + title + '</h3><ul class="tasks">' + list.map(function (t) { return taskRow(t, 0, { showPath: true }); }).join('') + '</ul></div>';
+    return '<div class="wcol' + (drop.wide ? ' wide' : '') + '" data-drop="' + drop.kind + '" data-day="' + drop.day + '" data-wk="' + drop.key + '"><h3>' + title + '</h3>' + (drop.wide ? '' : CAL.stack(drop.day)) + '<ul class="tasks">' + list.map(function (t) { return taskRow(t, 0, { showPath: true }); }).join('') + '</ul></div>';
   }
   var sTasks = all().filter(function (t) { return isTask(t) && t.day === sat && t.span !== 'weekend'; });
   var suTasks = all().filter(function (t) { return isTask(t) && t.day === sun && t.span !== 'weekend'; });
@@ -1079,11 +1084,12 @@ function replanColumns() {
   var html = '<div class="dropcol"><h4>Drop on a day</h4>';
   cols.forEach(function (c) {
     var on = function (t) { return c.days.some(function (x) { return onDay(t, x); }); };
-    // This list's tasks, plus fixed times from every list (they take up the day too)
-    var ts = all().filter(function (t) { return t.state !== 'done' && on(t) && ((isTask(t) && t.list === S.list) || t.time || t.kind === 'event'); })
+    // This list's tasks; the calendar's events (and old fixed times) are shown above them (patch 24)
+    var ts = all().filter(function (t) { return t.state !== 'done' && on(t) && isTask(t) && (t.list === S.list || t.time); })
       .sort(function (a, b) { return (a.time ? 0 : 1) - (b.time ? 0 : 1) || (a.time < b.time ? -1 : a.time > b.time ? 1 : 0) || (a.must ? 0 : 1) - (b.must ? 0 : 1); });
     var n = ts.filter(function (t) { return isTask(t) && !t.time; }).length;
     html += '<div class="dbox' + (c.day === S.today ? ' today' : '') + '" data-drop="' + c.kind + '" data-day="' + c.day + '"><b>' + c.title + '<em>' + n + '</em></b>' +
+      (function () { var h = c.days.map(function (x) { return CAL.chips(x); }).join(''); return h ? '<div class="c-cal">' + h + '</div>' : ''; })() +
       ts.slice(0, 3).map(function (t) { return '<span' + (t.must ? ' class="m"' : '') + '>' + (t.time ? timeText(t.time) + ' ' : '') + esc(t.text) + '</span>'; }).join('') +
       (ts.length > 3 ? '<span>+' + (ts.length - 3) + ' more</span>' : '') + '</div>';
   });
@@ -1149,10 +1155,10 @@ function planColumns() {
   var html = '<div class="plancol"><div class="planhead"><button class="iconbtn" data-act="planprev" aria-label="Previous week">‹</button><b>Week ' + isoWeek(mon) + ' · ' + shortDate(mon) + ' – ' + shortDate(addDays(mon, 4)) + '</b><button class="iconbtn" data-act="plannext" aria-label="Next week">›</button></div><div class="plancols">';
   for (var i = 0; i < 5; i++) {
     var d = addDays(mon, i);
-    var ts = all().filter(function (t) { return (isTask(t) || t.kind === 'event') && onDay(t, d) && t.state !== 'done'; })
+    var ts = all().filter(function (t) { return isTask(t) && onDay(t, d) && t.state !== 'done'; })
       .sort(function (a, b) { return (a.kind === 'event' ? 0 : 1) - (b.kind === 'event' ? 0 : 1) || (a.time < b.time ? -1 : 1); });
     var musts = ts.filter(function (t) { return t.must; }).length;
-    html += '<div class="pcol' + (d === S.today ? ' today' : '') + '" data-drop="day" data-day="' + d + '"><h3 data-act="goday" data-d="' + d + '">' + shortDate(d) + '<em>' + ts.filter(isTask).length + ' tasks' + (musts ? ' · ' + musts + ' must' : '') + '</em></h3>' +
+    html += '<div class="pcol' + (d === S.today ? ' today' : '') + '" data-drop="day" data-day="' + d + '"><h3 data-act="goday" data-d="' + d + '">' + shortDate(d) + '<em>' + ts.filter(isTask).length + ' tasks' + (musts ? ' · ' + musts + ' must' : '') + '</em></h3>' + CAL.stack(d) +
       ts.map(function (t) { var n = colorOf(t), bk = t.day !== d; return '<div class="wt' + (t.must ? ' must' : '') + (t.kind === 'event' ? ' ev' : '') + (bk ? ' bk' : '') + '" draggable="' + (bk ? 'false' : 'true') + '" data-id="' + t.id + '" data-act="menu"' + (bk ? ' title="Backup day: only if not done ' + esc(shortDate(t.day)) + '"' : '') + (n ? ' style="border-left:3px solid var(--t' + n + 't)"' : '') + '>' + (t.time ? timeText(t.time) + ' ' : '') + esc(t.text) + (bk ? ' (backup)' : '') + '</div>'; }).join('') + '</div>';
   }
   return html + '</div><div class="planextra"><div class="dbox" data-drop="weekend" data-day="' + addDays(mon, 5) + '"><b>Weekend<em></em></b></div><div class="dbox" data-drop="day" data-day="' + addDays(mon, 7) + '"><b>Next Monday<em></em></b></div><div class="dbox" data-drop="day" data-day=""><b>No date<em></em></b></div></div></div>';
@@ -1349,10 +1355,10 @@ function openMenu(id, anchor) {
     // Top: "Done yesterday" (Done Friday on Sat–Mon), like the review card; only for tasks
     (t.kind === 'task' ? '<div class="row"><button class="btn" data-mact="doneprev" title="Ticked off as done on ' + esc(shortDate(prevWorkday())) + '">' + prevWorkdayLabel() + '</button></div>' : '') +
     '<div class="row"><button class="btn" data-mv="today">Today</button><button class="btn" data-mv="tomorrow">Tomorrow</button><button class="btn" data-mv="mon">Next Mon</button><button class="btn" data-mv="week">+1 week</button><button class="btn" data-mv="sat">Saturday</button><button class="btn" data-mv="">No date</button></div>' +
-    '<div class="two"><label>Day' + dIn('id="m_day"', t.day) + '</label><label>Starts (fixed time)<input type="time" id="m_time" value="' + esc(String(t.time).split('-')[0]) + '"></label></div>' +
+    '<div class="two"><label>Day' + dIn('id="m_day"', t.day) + '</label>' + (t.kind === 'event' ? '<label>Starts (fixed time)<input type="time" id="m_time" value="' + esc(String(t.time).split('-')[0]) + '"></label>' : '<span></span>') + '</div>' +   // times only on old fixed times (patch 24)
     (t.kind === 'task' ? '<label>Backup days (only if not done by then)</label><input type="hidden" id="m_bk" value="' + esc(backups(t).join(',')) + '"><div class="bkchips" id="m_bkl">' + bkChips(backups(t)) + '</div>' +
       '<div class="row">' + dIn('id="m_bkd"', '') + '<button class="btn" data-mact="bkadd">Add backup day</button></div>' : '') +
-    '<div class="two"><span></span><label>Ends (optional)<input type="time" id="m_end" value="' + esc(String(t.time).split('-')[1] || '') + '"></label></div>') +
+    (t.kind === 'event' ? '<div class="two"><span></span><label>Ends (optional)<input type="time" id="m_end" value="' + esc(String(t.time).split('-')[1] || '') + '"></label></div>' : '')) +
     '<label>Text<textarea id="m_text" rows="2">' + esc(t.text) + '</textarea></label>' +
     (isCat ? '<label>' + (t.kind === 'category' ? 'Inside (parent category)' : 'Label inside') + '<select id="m_parent">' + (t.kind === 'category' ? '<option value="">(Top level)</option>' : '') +
       categories(t.list).filter(function (c) { return c.t.id !== t.id && descendants(t.id).indexOf(c.t.id) === -1; }).map(function (c) { return '<option value="' + c.t.id + '"' + (t.parent === c.t.id ? ' selected' : '') + '>' + '· '.repeat(c.depth) + esc(c.t.text) + '</option>'; }).join('') + '</select></label>' : '') +
@@ -1595,6 +1601,8 @@ function parseDay(s) {
 function quickAdd(text, parentOverride) {
   var o = parseQuick(text);
   if (!o.text) return;
+  // A time makes it a calendar event (patch 24; fixed times are gone). false = keep the text in the box.
+  if (o.time) return CAL.quick(o.day || S.today, o.time, o.text) ? undefined : false;
   var id = newId();
   // No #category: use the last category you used (if it is in the same list)
   if (!parentOverride && !o.parent) { var lc = lastCatFor(o.list); if (lc) o.parent = lc; }
@@ -1790,7 +1798,7 @@ document.addEventListener('click', function (e) {
     google.script.run.api_resolveArrival(id);
   }
   else if (act === 'runupdate') load(true);
-  else if (act === 'reload') { flush(); setTimeout(function () { load(false); }, 400); if (S.view === 'calendar') CAL.load(true); }
+  else if (act === 'reload') { flush(); setTimeout(function () { load(false); }, 400); CAL.load(true); }
   else if (act === 'print') window.print();
   else if (act === 'up' || act === 'down') moveBlock(el.dataset.k, act === 'up' ? -1 : 1);
   else if (act === 'grp') { var gp = json(store('grp'), {}) || {}; if (gp[el.dataset.k]) delete gp[el.dataset.k]; else gp[el.dataset.k] = 1; store('grp', JSON.stringify(gp)); render(); }
@@ -2018,7 +2026,7 @@ document.addEventListener('keydown', function (e) {
     }
   }
   // Quick add: Enter adds; the search box searches
-  if (e.target.id === 'qa' && e.key === 'Enter') { quickAdd(e.target.value); e.target.value = ''; renderSugg(''); return; }
+  if (e.target.id === 'qa' && e.key === 'Enter') { if (quickAdd(e.target.value) !== false) e.target.value = ''; renderSugg(''); return; }
   if (e.target.dataset && e.target.dataset.addto && e.key === 'Enter') { quickAdd(e.target.value, e.target.dataset.addto); e.target.value = ''; setTimeout(function () { var al = $('al_' + e.target.dataset.addto); if (al) { al.hidden = false; al.querySelector('input').focus(); } }, 40); return; }
   if (inField || e.ctrlKey || e.metaKey || e.altKey) return;
 
@@ -2137,6 +2145,7 @@ var CAL = (function () {
   var P = (function () { try { return JSON.parse(localStorage.getItem(PREF_K)) || {}; } catch (e) { return {}; } })();
   if (P.showTasks === undefined) P.showTasks = false;
   if (P.dayTasks === undefined) P.dayTasks = true;
+  if (P.weekCal === undefined) P.weekCal = true;   // Week view: "Show calendar" switch
   function savePrefs() { try { localStorage.setItem(PREF_K, JSON.stringify(P)); } catch (e) { /* private window: not remembered */ } }
   // MEM holds the link and key for this page only when the browser won't store them (private window)
   var MEM = {};
@@ -2171,7 +2180,7 @@ var CAL = (function () {
     if (C.loading || !connected()) return;
     if (C.loaded && !force && Date.now() - C.at < 60000) return;
     C.loading = true;
-    api('getAll', [], function (d) { C.loading = false; take(d); if (S.view === 'calendar') render(); },
+    api('getAll', [], function (d) { C.loading = false; take(d); window.render(); },
       function (msg) {
         C.loading = false;
         if (msg === 'Wrong key') { forget(); V.connErr = 'The calendar key was not accepted. Paste the link and key again.'; }
@@ -2179,18 +2188,20 @@ var CAL = (function () {
         if (S.view === 'calendar') render();
       });
   }
+  // Task pages ask for the events of a day; the first ask starts the fetch (they redraw when it arrives)
+  function eventsOn(k) { if (!connected()) return []; if (!C.loaded) { if (!C.err) load(false); return []; } return itemsOn(k); }
   // A change failed to save: say so and load the calendar again, so the screen shows what is really saved.
   function failed(msg) { setSave('Calendar: couldn\'t save (' + msg + ')', true); load(true); }
   function newCid() { return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
   function putEvent(ev) {
     var i = C.events.map(function (x) { return x.id; }).indexOf(ev.id);
     if (i === -1) C.events.push(ev); else C.events[i] = ev;
-    render();
+    window.render();
     api('saveEvent', [ev], function () { setSave('Saved'); }, failed);
   }
   function delEvent(id) {
     C.events = C.events.filter(function (x) { return x.id !== id; });
-    render();
+    window.render();
     api('deleteEvent', [id], function () { setSave('Deleted'); }, failed);
   }
   function forget() { ldel(URL_K); ldel(KEY_K); C.loaded = false; C.events = []; C.weeks = {}; C.cats = []; }
@@ -2282,6 +2293,49 @@ var CAL = (function () {
       return (+x.every > 1 ? 'Every ' + x.every + ' weeks' : 'Every week') + ' on ' + wd.map(function (d) { return DAYS[d].slice(0, 3); }).join(', ');
     }
     return { daily: 'Every day', yearly: 'Every year' }[x.rep] || '';
+  }
+
+  // ---- On the task pages (patch 24): a quiet box with a coloured band on the left; deadlines get a full
+  // coloured outline and the tick. Clicking one opens the same dialog as on the calendar page.
+  function band(it) {
+    var c = cat(it.cat), dl = !!(c && c.deadline), dn = dl && isDone(it);
+    var tm = it._first ? (it.time ? it.time + (it.etime && !it._end ? '–' + it.etime : '') + (it._end ? ' →' : '') : '') : '→' + (it._last && it.etime ? ' ' + it.etime : '');
+    var st = c ? (dl ? 'border-color:' + esc(c.color) : 'border-left-color:' + esc(c.color)) : '';
+    return '<span class="c-bd' + (dl ? ' dl' : '') + (dn ? ' dn' : '') + '" role="button" tabindex="0" data-c="item" data-id="' + esc(it.id) + '" data-occ="' + it._start + '"' + (st ? ' style="' + st + '"' : '') +
+      ' title="' + esc((it.time ? it.time + ' ' : '') + it.text + (c ? ' · ' + c.name : '')) + '">' +
+      (dl ? '<span class="c-tick' + (dn ? ' on' : '') + '" role="button" data-c="tick" data-id="' + esc(it.id) + '" data-occ="' + it._start + '" aria-label="' + (dn ? 'Mark as not done' : 'Mark as done') + '">' + (dn ? TICK : '') + '</span>' : '') +
+      '<span class="c-tx">' + (tm ? '<strong>' + esc(tm) + '</strong> ' : '') + esc(it.text) + '</span></span>';
+  }
+  // Old fixed times still in the Hub (until they are moved): shown the same way, ⋯ menu to edit
+  function legacy(k) { return all().filter(function (t) { return t.kind === 'event' && t.day === k; }).sort(function (a, b) { return a.time < b.time ? -1 : 1; }); }
+  function legacyChip(t) { return '<span class="c-bd" role="button" tabindex="0" data-act="menu" data-id="' + esc(t.id) + '" title="Fixed time (not moved to the calendar yet)"><span class="c-tx"><strong>' + esc(timeText(t.time)) + '</strong> ' + esc(t.text) + '</span></span>'; }
+  function chipsFor(k) { return eventsOn(k).map(band).join('') + legacy(k).map(legacyChip).join(''); }
+  // Calendar events for a quick task-page row: '' when there are none
+  function stack(k) { var h = chipsFor(k); return h ? '<div class="c-cal">' + h + '</div>' : ''; }
+  // Moves the old fixed times (today and later) into the calendar, one at a time; each is deleted
+  // from the Hub only after the calendar has saved it, so nothing is lost or doubled if it stops halfway.
+  function oldFixed() { return all().filter(function (t) { return t.kind === 'event' && t.day && t.day >= S.today; }); }
+  function migrate() {
+    var list = oldFixed(); if (!list.length) return;
+    if (!confirm('Move ' + list.length + ' fixed time' + (list.length > 1 ? 's' : '') + ' (today and later) into the calendar? They are deleted from the Hub once the calendar has saved them.')) return;
+    var done = 0;
+    (function next() {
+      if (!list.length) { setSave('Moved ' + done + ' fixed time' + (done === 1 ? '' : 's') + ' to the calendar'); load(true); window.render(); return; }
+      var t = list.shift(), p = String(t.time || '').split('-');
+      var ev = norm({ id: newCid(), day: t.day, time: parseT(p[0]) || '', end: '', etime: parseT(p[1] || '') || '', text: t.text, cat: '', link: '', addr: '', rep: '', every: '', wdays: [], mmode: '', mday: '', nth: '', nwd: '', until: '', skip: [], done: [] });
+      setSave('Moving fixed times… ' + (done + 1));
+      api('saveEvent', [ev], function () { C.events.push(ev); change([[t.id, null]]); done++; next(); },
+        function (msg) { setSave('Stopped after ' + done + ' moved (' + msg + '). Press the button again to move the rest.', true); window.render(); });
+    })();
+  }
+  // Quick add and the review card's meeting row: "13:00" or "13:00-14:30" + text on a day
+  function quick(day, time, text) {
+    if (!connected()) { toast('Connect the calendar first (Calendar tab)'); return false; }
+    var p = String(time || '').split('-'), t0 = parseT(p[0]), t1 = parseT(p[1] || '');
+    if (!t0) { toast('Write the time as hh:mm'); return false; }
+    putEvent(norm({ id: newCid(), day: day || S.today, time: t0, end: '', etime: t1 || '', text: text, cat: '', link: '', addr: '', rep: '', every: '', wdays: [], mmode: '', mday: '', nth: '', nwd: '', until: '', skip: [], done: [] }));
+    toast('Added to the calendar' + (day && day !== S.today ? ' on ' + shortDate(day) : ''));
+    return true;
   }
 
   // ---- Drawing ----------------------------------------------------------------------------
@@ -2475,7 +2529,7 @@ var CAL = (function () {
   }
   function saveWeek(text) {
     var k = V.edit.week; if (text) C.weeks[k] = text; else delete C.weeks[k];
-    closeDlg(); render();
+    closeDlg(); window.render();
     api('saveWeek', [k, text], function () { setSave('Saved'); }, failed);
   }
   function colsDlg() {
@@ -2519,6 +2573,8 @@ var CAL = (function () {
     if (a === 'today') { V.sel = ''; render(); jump(S.today, true); return; }
     if (a === 'tasks') { P.showTasks = !P.showTasks; savePrefs(); renderTop(); render(); return; }
     if (a === 'cols') { colsDlg(); return; }
+    if (a === 'migrate') { migrate(); return; }
+    if (a === 'weekcal') { P.weekCal = !P.weekCal; savePrefs(); window.render(); return; }
     if (a === 'retry') { C.err = ''; render(); return; }
     if (a === 'earlier') {
       var m = $('main'), before = document.documentElement.scrollHeight, beforeM = m.scrollHeight;
@@ -2544,7 +2600,7 @@ var CAL = (function () {
     if (a === 'delcat') { keepCols(); V.cols.splice(+el.dataset.i, 1); redrawCols(); return; }
     if (a === 'defcols') { V.cols = JSON.parse(JSON.stringify(DEF_CATS)); redrawCols(); return; }
     if (a === 'savecols') {
-      keepCols(); C.cats = V.cols; closeDlg(); render();
+      keepCols(); C.cats = V.cols; closeDlg(); window.render();
       api('saveColours', [C.cats], function () { setSave('Saved'); }, failed); return;
     }
   });
@@ -2592,9 +2648,21 @@ var CAL = (function () {
     tools: function () {
       return '<button class="btn" data-c="today">Today</button><button class="btn' + (P.showTasks ? ' on' : '') + '" data-c="tasks" aria-pressed="' + P.showTasks + '" title="Show the tasks placed on each day">' + (P.showTasks ? 'Hide tasks' : 'Show tasks') + '</button><button class="btn" data-c="cols">Colours</button>';
     },
+    // Patch 24: the calendar on the task pages
+    chips: chipsFor,
+    stack: stack,
+    quick: quick,
+    weekOn: function () { return P.weekCal; },
+    weekSwitch: function () { return connected() ? '<button class="btn' + (P.weekCal ? ' on' : '') + '" data-c="weekcal" aria-pressed="' + P.weekCal + '">' + (P.weekCal ? 'Hide calendar' : 'Show calendar') + '</button>' : ''; },
+    // Today's calendar line for the printout: "09:00–10:00 Meeting · Deadline"
+    printLine: function (k) {
+      return eventsOn(k).map(function (it) { return (it._first && it.time ? '<b>' + esc(it.time + (it.etime && !it._end ? '–' + it.etime : '')) + '</b> ' : '') + esc(it.text); })
+        .concat(legacy(k).map(function (e) { return '<b>' + timeText(e.time) + '</b> ' + esc(e.text); })).join(' · ');
+    },
     settingsHtml: function () {
       return '<section><h3>Calendar</h3><div class="srow"><label>On this device</label><span class="meta">' + (connected() ? 'Connected to your calendar sheet (personal Google account).' : 'Not connected. Open the Calendar tab to connect.') + '</span></div>' +
-        (connected() ? '<div class="srow"><label>Connection</label><button class="btn" data-c="reconnect">Use another link or key</button> <button class="btn" data-c="forget">Forget the calendar key on this device</button></div>' : '') + '</section>';
+        (connected() ? '<div class="srow"><label>Connection</label><button class="btn" data-c="reconnect">Use another link or key</button> <button class="btn" data-c="forget">Forget the calendar key on this device</button></div>' : '') +
+        (connected() && oldFixed().length ? '<div class="srow"><label>Old fixed times</label><button class="btn pri" data-c="migrate">Move ' + oldFixed().length + ' fixed time' + (oldFixed().length > 1 ? 's' : '') + ' to the calendar</button></div>' : '') + '</section>';
     }
   };
 })();
