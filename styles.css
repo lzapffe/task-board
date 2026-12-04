@@ -572,3 +572,128 @@ body.selmode .task .t { cursor: pointer; }
   .qa, .det-btn, li.details, .muststrip, .triagebar, .donelist, .ring, .ringtxt, .wk, .help, .overlay, .alldone { display: none !important; }
   .cat.d0 > .bh { position: static; }
 }
+
+/* ---- Calendar (patch 23, Dec 2026): month view, day view, event dialog ----
+   Every class starts with c- so nothing here changes the rest of the board. */
+:root { --c-daynum: #FFFFFF; --c-notecol: rgba(255,255,255,.75); --c-weekend: #121C3B; --c-today: #AFC2F2; --c-shade: rgba(5,10,25,.55); }
+html[data-mode="light"] { --c-daynum: #111111; --c-notecol: #9AA0AC; --c-weekend: #F7F8FA; --c-today: #1C2A4A; --c-shade: rgba(20,30,60,.35); }
+/* No left panel in the calendar view: the month gets the whole width */
+.app.calmode { grid-template-columns: minmax(0, 1fr); grid-template-areas: "top" "banner" "tray" "main" "add"; }
+.app.calmode .side { display: none; }
+.app.calmode .main { padding-top: 0; gap: 0; }
+.c-wrap { min-width: 0; }
+.c-load { padding: 30px 0; color: var(--muted); font-weight: 600; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.c-connect { max-width: 520px; margin: 24px 0; display: grid; gap: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
+.c-connect h2 { margin: 0; font-size: 1.1rem; }
+.c-connect p { margin: 0; color: var(--muted); font-size: .9rem; }
+.c-connect label { display: grid; gap: 4px; font-size: .8rem; font-weight: 700; color: var(--muted); }
+.c-connect input { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; }
+.c-err { color: var(--danger); font-weight: 700; font-size: .85rem; }
+/* Weekday header that stays at the top while the months scroll */
+.c-head { position: sticky; top: var(--toph, 0px); z-index: 6; background: var(--bg); display: grid; grid-template-columns: 44px repeat(7, minmax(0, 1fr)); border-bottom: 1px solid var(--line); }
+.c-head div { padding: 8px 6px 6px; font-size: .72rem; font-weight: 800; color: var(--faint); text-transform: uppercase; letter-spacing: .06em; }
+.c-more-btn { display: block; margin: 12px 0; }
+.c-month { margin: 22px 0 6px 44px; font-size: 1.05rem; font-weight: 800; scroll-margin-top: calc(var(--toph, 0px) + 34px); }
+.c-week { display: grid; grid-template-columns: 44px repeat(7, minmax(0, 1fr)); border-bottom: 1px solid var(--line); scroll-margin-top: calc(var(--toph, 0px) + 34px); }
+.c-wk { grid-row: span 2; display: flex; flex-direction: column; justify-content: space-between; align-items: center; padding: 7px 0 6px; background: var(--surface); border: 0; border-right: 1px solid var(--line); color: var(--faint); font-weight: 800; font-size: .78rem; font-variant-numeric: tabular-nums; cursor: pointer; }
+.c-wk:hover { color: var(--ink); }
+.c-wk small { font-size: .62rem; font-weight: 600; color: var(--c-notecol); opacity: .7; }
+.c-wnote { grid-column: 2 / -1; padding: 4px 8px; font-size: .78rem; color: var(--muted); border-bottom: 1px dashed var(--line); cursor: pointer; overflow-wrap: anywhere; }
+.c-wnote b { color: var(--faint); font-weight: 800; margin-right: 6px; font-size: .68rem; text-transform: uppercase; letter-spacing: .06em; }
+.c-wnote.empty { display: none; }
+.c-day { position: relative; min-height: 104px; padding: 5px 5px 26px; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 3px; cursor: pointer; min-width: 0; }
+.c-day:last-child { border-right: 0; }
+.c-day.we { background: var(--c-weekend); }
+.c-day:hover { background: var(--surface); }
+.c-dn { font-size: .8rem; font-weight: 800; color: var(--c-daynum); align-self: flex-start; padding: 0 5px; border-radius: 999px; font-variant-numeric: tabular-nums; }
+.c-day.today .c-dn { background: var(--c-today); color: var(--bg); }
+.c-add { position: absolute; right: 4px; bottom: 4px; display: none; background: var(--surface2); color: var(--ink); border: 1px solid var(--line); border-radius: 5px; font-size: .72rem; font-weight: 800; padding: 1px 7px; cursor: pointer; }
+.c-day:hover .c-add, .c-day:focus-within .c-add { display: block; }
+@media (hover: none) { .c-day:hover .c-add { display: none; } .c-day { padding-bottom: 5px; } }
+/* An event chip: Linn's highlight colour behind the text (solid fill on the calendar page) */
+.c-it { align-self: flex-start; max-width: 100%; display: inline-flex; align-items: center; gap: 4px; font-size: .76rem; line-height: 1.3; padding: 1px 6px; border-radius: 3px; white-space: nowrap; overflow: hidden; text-align: left; color: var(--ink); cursor: pointer; }
+.c-it .c-tx { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.c-it b { font-weight: 800; }
+.c-it.plain { padding-left: 2px; color: var(--muted); }
+.c-it .c-ln { font-size: .9em; }
+.c-it.done { opacity: .45; }
+.c-it.done .c-tx { text-decoration: line-through; }
+/* The tick on deadlines */
+.c-tick { flex: none; display: inline-grid; place-items: center; width: 11px; height: 11px; border-radius: 50%; border: 1.4px solid currentColor; opacity: .85; cursor: pointer; }
+.c-tick svg { width: 9px; height: 9px; }
+.c-tick.on { background: var(--done); border-color: var(--done); color: #FFFFFF; opacity: 1; }
+.c-task { font-size: .72rem; color: var(--faint); display: flex; gap: 5px; align-items: center; padding-left: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.c-task i { width: 8px; height: 8px; border: 1.5px solid var(--faint); border-radius: 50%; flex: none; }
+.c-task.done { text-decoration: line-through; opacity: .6; }
+.c-task.done i { background: var(--done); border-color: var(--done); }
+.c-plus { display: none; font-size: .68rem; font-weight: 800; color: var(--faint); padding-left: 2px; }
+/* Day view (full page) */
+.c-dv { max-width: 720px; display: grid; gap: 14px; padding: 16px 0 30px; }
+.c-dv h2 { margin: 0; font-size: 1.4rem; }
+.c-dv .c-sub { color: var(--faint); font-weight: 700; font-size: .85rem; }
+.c-dvhead { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.c-dvnav { display: flex; gap: 6px; flex-wrap: wrap; }
+.c-dv h3 { margin: 0 0 6px; font-size: .72rem; text-transform: uppercase; letter-spacing: .07em; color: var(--faint); }
+.c-list { display: grid; gap: 8px; }
+.c-row { display: flex; gap: 10px; align-items: baseline; }
+.c-row .c-tm { width: 58px; flex: none; font-weight: 800; font-size: .85rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.c-row .c-it { font-size: .95rem; padding: 2px 8px; white-space: normal; }
+.c-row .c-tick { width: 14px; height: 14px; } .c-row .c-tick svg { width: 11px; height: 11px; }
+.c-rng { display: block; font-size: .78rem; color: var(--faint); font-weight: 700; margin-top: 2px; }
+.c-row a { font-size: .8rem; font-weight: 700; color: var(--accent); margin-left: 6px; }
+.c-dvtask { display: flex; gap: 10px; align-items: center; font-size: .92rem; color: var(--ink); }
+.c-dvtask button { width: 18px; height: 18px; border: 2px solid var(--faint); border-radius: 50%; background: none; flex: none; cursor: pointer; padding: 0; }
+.c-dvtask.done { color: var(--faint); text-decoration: line-through; }
+.c-dvtask.done button { background: var(--done); border-color: var(--done); }
+.c-empty { color: var(--faint); font-size: .85rem; }
+.c-toggle { display: flex; gap: 8px; align-items: center; font-size: .84rem; font-weight: 700; color: var(--muted); }
+.c-toggle input { width: 16px; height: 16px; accent-color: var(--accent); }
+.c-dvnote { font-size: .85rem; color: var(--muted); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; overflow-wrap: anywhere; }
+/* Dialogs (under the small date calendar, which sits at 60) */
+.c-ov { position: fixed; inset: 0; background: var(--c-shade); z-index: 58; display: flex; align-items: center; justify-content: center; padding: 16px; }
+.c-dlg { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px; width: min(460px, 100%); display: grid; gap: 12px; max-height: 90vh; overflow: auto; color: var(--ink); }
+.c-dlg h2 { margin: 0; font-size: 1rem; }
+.c-dlg label { display: grid; gap: 4px; font-size: .78rem; font-weight: 700; color: var(--muted); }
+.c-dlg input, .c-dlg textarea, .c-dlg select { background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; font-size: .9rem; }
+.c-dlg input.bad { border-color: #C0392B; box-shadow: 0 0 0 1px #C0392B; }
+.c-dlg .c-btns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.c-dlg .c-btns .c-left { margin-right: auto; }
+.c-fr { display: flex; gap: 10px; flex-wrap: wrap; } .c-fr > label { flex: 1 1 150px; }
+.c-lrow { display: flex; gap: 6px; } .c-lrow input { flex: 1; min-width: 0; } .c-lrow .btn { text-decoration: none; display: inline-flex; align-items: center; }
+.c-adv { display: grid; gap: 12px; border-top: 1px dashed var(--line); padding-top: 12px; }
+.c-wkopts { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; font-size: .84rem; font-weight: 700; color: var(--muted); }
+.c-wkopts input.c-num { width: 3.4em; text-align: center; }
+.c-moopts { display: grid; gap: 8px; }
+.c-dlg label.c-radio { display: flex; flex-direction: row; flex-wrap: wrap; gap: 6px; align-items: center; font-size: .84rem; color: var(--ink); }
+.c-dlg label.c-radio select { padding: 4px 6px; }
+.c-wdays { display: flex; flex-wrap: wrap; gap: 4px; }
+.c-dlg label.c-wd { display: inline-flex; flex-direction: row; gap: 4px; align-items: center; border: 1px solid var(--line); border-radius: 5px; padding: 3px 7px; font-size: .8rem; color: var(--ink); cursor: pointer; }
+.c-dlg label.c-wd input { margin: 0; accent-color: var(--accent); }
+.c-linkbtn { background: none; border: 0; color: var(--accent); font-weight: 700; font-size: .84rem; padding: 0; cursor: pointer; }
+.c-sws { display: flex; flex-wrap: wrap; gap: 6px; }
+.c-sw { border: 2px solid transparent; border-radius: 3px; padding: 3px 8px; font-size: .8rem; cursor: pointer; }
+.c-sw.sel { outline: 2px solid var(--ink); outline-offset: 1px; }
+.c-catlist { display: grid; gap: 6px; }
+.c-catrow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.c-catrow input[type=color] { width: 36px; height: 30px; padding: 0; border: 1px solid var(--line); background: none; }
+.c-catrow .c-name { flex: 1 1 140px; min-width: 0; }
+.c-catrow .c-dlflag { display: inline-flex; flex-direction: row; align-items: center; gap: 4px; font-size: .75rem; }
+.c-catrow .c-x { background: none; border: 0; color: var(--faint); font-size: 1rem; cursor: pointer; }
+.c-note { margin: 0; color: var(--faint); font-size: .8rem; font-weight: 600; }
+/* Phone: compact month, at most three entries per day plus "+N" */
+@media (max-width: 700px) {
+  .c-head, .c-week { grid-template-columns: 28px repeat(7, minmax(0, 1fr)); }
+  .c-head div { padding: 6px 2px 5px; font-size: .6rem; letter-spacing: 0; text-align: center; }
+  .c-month { margin-left: 28px; }
+  .c-wk { font-size: .66rem; } .c-wk small { font-size: .55rem; }
+  .c-day { min-height: 64px; padding: 3px 2px; gap: 2px; }
+  .c-dn { font-size: .68rem; padding: 0 4px; }
+  .c-day .c-it { font-size: .6rem; padding: 0 3px; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.2; }
+  .c-day .c-it b, .c-day .c-it .c-ln { display: none; }
+  .c-day .c-tick { display: none; }
+  .c-day .c-task { font-size: .58rem; } .c-day .c-task i { display: none; }
+  .c-day .c-x { display: none; }
+  .c-day .c-plus { display: block; font-size: .6rem; }
+  .c-wnote { font-size: .68rem; }
+}
+@media print { .app.calmode .c-add, .app.calmode .c-more-btn { display: none !important; } }

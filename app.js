@@ -478,11 +478,12 @@ function renderTop() {
   else if (S.view === 'lists') { title = LISTS[S.list]; sub = 'Drag tasks onto a day on the right'; }
   else if (S.view === 'categories') { title = 'Categories'; sub = 'Status and what moved'; }
   else if (S.view === 'stats') { title = 'Stats'; sub = 'What you got done'; }
+  else if (S.view === 'calendar') { title = CAL.title(); sub = 'Calendar'; }   // patch 23
   else { title = 'Settings'; sub = ''; }
   var arrows = ['day', 'week', 'weekend'].indexOf(S.view) !== -1;
   var todays = all().filter(function (t) { return isTask(t) && onDay(t, S.date); });
   var done = todays.filter(function (t) { return t.state === 'done'; }).length;
-  var views = [['day', 'Today'], ['week', 'Week'], ['lists', 'Lists'], ['weekend', 'Weekend'], ['categories', 'Categories'], ['stats', 'Stats'], ['settings', ICON.gear]];
+  var views = [['day', 'Today'], ['week', 'Week'], ['calendar', 'Calendar'], ['lists', 'Lists'], ['weekend', 'Weekend'], ['categories', 'Categories'], ['stats', 'Stats'], ['settings', ICON.gear]];
   var wkStart = mondayOf(S.today);
   var wkDone = all().filter(function (t) { return isTask(t) && t.state === 'done' && String(t.done_at).slice(0, 10) >= wkStart; }).length;
   $('top').classList.add('stack');   // every view: Today/Week bar on the right, tools under the heading (patch 21)
@@ -492,6 +493,7 @@ function renderTop() {
     (arrows ? '<button class="iconbtn" data-act="next" aria-label="Forward">›</button>' : '') + '</div>' +
     '<nav class="tabs">' + views.map(function (v) { return '<button data-act="view" data-v="' + v[0] + '" data-drop="tab" class="' + (S.view === v[0] ? 'on' : '') + '"' + (v[0] === 'settings' ? ' aria-label="Settings"' : '') + '>' + v[1] + '</button>'; }).join('') + '</nav>' +
     '<div class="tools"><button class="wk" data-act="view" data-v="stats" title="Tasks done since Monday">✓ <b>' + wkDone + '</b> this week</button>' + (S.view === 'day' ? '<div class="prog"><span>' + done + ' of ' + todays.length + ' done</span><div class="bar"><i style="width:' + (todays.length ? done / todays.length * 100 : 0) + '%"></i></div></div>' : '') +
+    (S.view === 'calendar' ? CAL.tools() : '') +
     (S.view === 'day' ? '<button class="btn rpbtn" data-act="replan" title="Plan the rest of this week again">Replan week</button><button class="iconbtn" data-act="print" aria-label="Print" title="Print (A4)">⎙</button>' : '') +
     '<button class="iconbtn" data-act="reload" aria-label="Reload" title="Reload from the sheet">↻</button>' +
     '<input class="search" id="search" placeholder="Search all lists  /" autocomplete="off">' +
@@ -519,6 +521,8 @@ function renderTray() {
 }
 function renderSide() {
   var html = '';
+  $('app').classList.toggle('calmode', S.view === 'calendar');   // the calendar uses the whole width (patch 23)
+  if (S.view === 'calendar') { $('side').innerHTML = ''; return; }
   if (S.view === 'lists') {
     html += '<div><h4>Lists</h4><ul>' + Object.keys(LISTS).map(function (l) { return '<li data-act="list" data-l="' + l + '" class="' + (S.list === l ? 'on' : '') + '">' + LISTS[l] + '<em>' + all().filter(function (t) { return t.list === l && isTask(t) && t.state !== 'done'; }).length + '</em></li>'; }).join('') + '</ul></div>';
     html += '<div><h4>Categories</h4><ul>' + categories(S.list).map(function (c) { return '<li class="d' + Math.min(c.depth, 3) + '" data-act="jump" data-id="' + c.t.id + '" data-drop="cat" data-cat="' + c.t.id + '"' + (c.depth === 0 ? ' style="box-shadow: inset 3px 0 0 var(--t' + catColor(c.t) + 't)"' : '') + '>' + esc(c.t.text) + '<em>' + openCount(c.t.id) + '</em></li>'; }).join('') + '</ul></div>';
@@ -596,6 +600,7 @@ function renderMain() {
   else if (S.view === 'weekend') m.innerHTML = weekendView();
   else if (S.view === 'categories') m.innerHTML = catView();
   else if (S.view === 'stats') m.innerHTML = statsView();
+  else if (S.view === 'calendar') CAL.render();
   else m.innerHTML = settingsView();
 }
 
@@ -1263,6 +1268,7 @@ function settingsView() {
       return '<div class="srow"><label>' + SHORTCUT_NAMES[k] + '</label><button class="keycap' + (S.waitKey === k ? ' wait' : '') + '" data-act="setkey" data-k="' + k + '">' + (S.waitKey === k ? 'Press a key…' : esc(sc[k] || '–')) + '</button></div>';
     }).join('') +
     (guide() ? '<div class="srow"><label>Always</label><span class="meta">Ctrl+Z undo · Alt+click a circle: started · ↓/↑ also move between tasks once one is picked · Esc closes menus · Ctrl/Cmd-click selects several tasks · Shift+click selects a range</span></div>' : '') + '</section>' +
+    CAL.settingsHtml() +
     // Only in the GitHub Pages version: forget the key on this device.
     (window.TB_REMOTE ? '<section><h3>This device</h3><div class="srow"><label>Connection</label><button class="btn" data-act="forget">Forget the key on this device</button></div>' +
       '<div class="srow"><label></label><span class="meta">Removes the hub link and the app key from this browser, so this device can no longer open your tasks. Use it on a shared or borrowed computer. To connect again you need the hub link and the app key.</span></div></section>' : '') +
@@ -1767,7 +1773,7 @@ document.addEventListener('click', function (e) {
   else if (act === 'replanwk') { S.replanWk = el.checked; render(); }
   else if (act === 'replanclose') { S.replan = false; S.replanPool = {}; S.view = 'day'; S.date = S.today; render(); window.scrollTo(0, 0); }   // Done: back to today
   else if (act === 'replanclear') replanClear();
-  else if (act === 'view') { S.replan = false; S.view = el.dataset.v; if (S.view === 'day' && !e.shiftKey) S.date = S.today; render(); }   // Today = today (Shift keeps the day you were on)
+  else if (act === 'view') { S.replan = false; S.view = el.dataset.v; if (S.view === 'day' && !e.shiftKey) S.date = S.today; if (S.view === 'calendar') CAL.enter(); render(); }   // Today = today (Shift keeps the day you were on)
   else if (act === 'gotoday') { S.date = S.today; render(); }
   else if (act === 'datejump') openCal(el, S.date, function (iso) { S.date = iso; render(); }, 'nav');   // the heading's calendar ("jump" = categories in the sidebar)
   else if (act === 'prev' || act === 'next') { var step = S.view === 'day' ? 1 : 7; S.date = addDays(S.date, act === 'prev' ? -step : step); render(); }
@@ -1784,7 +1790,7 @@ document.addEventListener('click', function (e) {
     google.script.run.api_resolveArrival(id);
   }
   else if (act === 'runupdate') load(true);
-  else if (act === 'reload') { flush(); setTimeout(function () { load(false); }, 400); }
+  else if (act === 'reload') { flush(); setTimeout(function () { load(false); }, 400); if (S.view === 'calendar') CAL.load(true); }
   else if (act === 'print') window.print();
   else if (act === 'up' || act === 'down') moveBlock(el.dataset.k, act === 'up' ? -1 : 1);
   else if (act === 'grp') { var gp = json(store('grp'), {}) || {}; if (gp[el.dataset.k]) delete gp[el.dataset.k]; else gp[el.dataset.k] = 1; store('grp', JSON.stringify(gp)); render(); }
@@ -2106,6 +2112,492 @@ document.addEventListener('input', function (e) {
 });
 
 ['main', 'side'].forEach(function (k) { var el = $(k); if (el) el.addEventListener('scroll', function () { if ($('menu') && !$('menu').contains(document.activeElement)) closeMenu(); }, { passive: true }); });
+
+// ==========================================================================================
+// ---- Calendar (patch 23, Dec 2026) -------------------------------------------------------
+// The events, week notes and colours live in a SEPARATE Google Sheet in Linn's personal
+// Google account (calendar.gs), never in the Hub sheet, so Claude can't read them.
+// This page talks to that script directly. Its web link and key are kept only in this
+// browser (localStorage), like the hub key in the GitHub version.
+// ==========================================================================================
+var CAL = (function () {
+  var URL_K = 'tb_cal_url', KEY_K = 'tb_cal_key', PREF_K = 'tb_cal_prefs';
+  // Linn's default highlight colours (30 Nov 2026); "deadline" ones get a tick button
+  var DEF_CATS = [
+    { id: 'go', name: 'Must attend', color: '#00FF00', deadline: false },
+    { id: 'might', name: 'Might attend', color: '#D8E4BC', deadline: false },
+    { id: 'soft', name: 'Deadline not burdensome', color: '#E6B8B7', deadline: true },
+    { id: 'dl', name: 'Burdensome deadline', color: '#FF0000', deadline: true },
+    { id: 'off', name: 'Day off', color: '#B8CCE4', deadline: false },
+    { id: 'teach', name: 'Course I am teaching', color: '#33CCCC', deadline: false }
+  ];
+  var TICK = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 8.4l2.4 2.4 5-5.4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  var C = { loaded: false, loading: false, err: '', events: [], weeks: {}, cats: [], at: 0 };
+  var V = { sel: '', from: '', to: '', goToday: true, connErr: '', edit: null, pending: null };
+  var P = (function () { try { return JSON.parse(localStorage.getItem(PREF_K)) || {}; } catch (e) { return {}; } })();
+  if (P.showTasks === undefined) P.showTasks = false;
+  if (P.dayTasks === undefined) P.dayTasks = true;
+  function savePrefs() { try { localStorage.setItem(PREF_K, JSON.stringify(P)); } catch (e) { /* private window: not remembered */ } }
+  // MEM holds the link and key for this page only when the browser won't store them (private window)
+  var MEM = {};
+  function lget(k) { if (MEM[k]) return MEM[k]; try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
+  function lset(k, v) { try { localStorage.setItem(k, v); return true; } catch (e) { MEM[k] = v; return false; } }
+  function ldel(k) { delete MEM[k]; try { localStorage.removeItem(k); } catch (e) { /* nothing to do */ } }
+  function connected() { return !!(lget(URL_K) && lget(KEY_K)); }
+  // Only a Google Apps Script web link is accepted, so the key is never sent anywhere else.
+  function validUrl(u) { return /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(u); }
+
+  // ---- Talking to calendar.gs -------------------------------------------------------------
+  // A plain-text POST is a "simple request", so the browser needs no extra permission (CORS).
+  function api(fn, args, ok, fail, url, key) {
+    url = url || lget(URL_K); key = key || lget(KEY_K);
+    fetch(url, { method: 'POST', body: JSON.stringify({ key: key, fn: fn, args: args || [] }), redirect: 'follow', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer' })
+      .then(function (r) { return r.json(); })
+      .then(function (res) { if (res && res.ok) { if (ok) ok(res.result); } else if (fail) fail((res && res.error) || 'Unknown error'); })
+      .catch(function (e) { if (fail) fail('No connection to the calendar (' + (e && e.message || e) + ')'); });
+  }
+  function take(d) {
+    C.events = (d.events || []).map(norm);
+    C.weeks = d.weeks || {};
+    C.cats = d.colours && d.colours.length ? d.colours : JSON.parse(JSON.stringify(DEF_CATS));
+    C.loaded = true; C.err = ''; C.at = Date.now();
+  }
+  function norm(x) {
+    ['skip', 'done', 'wdays'].forEach(function (k) { if (!Array.isArray(x[k])) x[k] = x[k] === '' || x[k] == null ? [] : String(x[k]).split(',').filter(String); });
+    x.wdays = x.wdays.map(Number);
+    return x;
+  }
+  function load(force) {
+    if (C.loading || !connected()) return;
+    if (C.loaded && !force && Date.now() - C.at < 60000) return;
+    C.loading = true;
+    api('getAll', [], function (d) { C.loading = false; take(d); if (S.view === 'calendar') render(); },
+      function (msg) {
+        C.loading = false;
+        if (msg === 'Wrong key') { forget(); V.connErr = 'The calendar key was not accepted. Paste the link and key again.'; }
+        else C.err = msg;
+        if (S.view === 'calendar') render();
+      });
+  }
+  // A change failed to save: say so and load the calendar again, so the screen shows what is really saved.
+  function failed(msg) { setSave('Calendar: couldn\'t save (' + msg + ')', true); load(true); }
+  function newCid() { return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+  function putEvent(ev) {
+    var i = C.events.map(function (x) { return x.id; }).indexOf(ev.id);
+    if (i === -1) C.events.push(ev); else C.events[i] = ev;
+    render();
+    api('saveEvent', [ev], function () { setSave('Saved'); }, failed);
+  }
+  function delEvent(id) {
+    C.events = C.events.filter(function (x) { return x.id !== id; });
+    render();
+    api('deleteEvent', [id], function () { setSave('Deleted'); }, failed);
+  }
+  function forget() { ldel(URL_K); ldel(KEY_K); C.loaded = false; C.events = []; C.weeks = {}; C.cats = []; }
+
+  // ---- Dates ------------------------------------------------------------------------------
+  function isoYearWeek(k) { var th = addDays(mondayOf(k), 3); return th.slice(0, 4) + '-W' + ('0' + isoWeek(k)).slice(-2); }
+  function between(a, b) { return Math.round((pd(b) - pd(a)) / 864e5); }
+  function dim(y, m) { return new Date(Date.UTC(y, m + 1, 0)).getUTCDate(); }
+  function shortD(k) { return k.slice(8, 10) + '.' + k.slice(5, 7) + '.'; }
+  // Typed times: 24-hour hh:mm (also 1430, 14.30, 9). '' for empty, null if wrong.
+  function parseT(v) {
+    v = String(v || '').trim(); if (!v) return '';
+    var m = v.match(/^(\d{1,2})(?:[:.]?(\d{2}))?$/); if (!m) return null;
+    var h = +m[1], mi = m[2] ? +m[2] : 0; if (h > 23 || mi > 59) return null;
+    return ('0' + h).slice(-2) + ':' + ('0' + mi).slice(-2);
+  }
+  // Does entry x (possibly repeating) start on day s?
+  function startsOn(x, s) {
+    if (s === x.day) return true;
+    if (!x.rep || s < x.day || (x.until && s > x.until)) return false;
+    var a = pd(x.day), b = pd(s);
+    if (x.rep === 'daily') return true;
+    if (x.rep === 'weekly') {
+      var wks = Math.round((pd(mondayOf(s)) - pd(mondayOf(x.day))) / 6048e5), every = +x.every || 1;
+      var wd = x.wdays && x.wdays.length ? x.wdays : [a.getUTCDay()];
+      return wks % every === 0 && wd.indexOf(b.getUTCDay()) !== -1;
+    }
+    if (x.rep === 'monthly') {
+      var months = (b.getUTCFullYear() - a.getUTCFullYear()) * 12 + b.getUTCMonth() - a.getUTCMonth();
+      if (months % (+x.every || 1) !== 0) return false;
+      var last = dim(b.getUTCFullYear(), b.getUTCMonth());
+      if (x.mmode === 'nth') {
+        if (b.getUTCDay() !== +x.nwd) return false;
+        return +x.nth === -1 ? b.getUTCDate() + 7 > last : Math.ceil(b.getUTCDate() / 7) === +x.nth;
+      }
+      var md = x.mday ? +x.mday : a.getUTCDate();
+      return md === -1 ? b.getUTCDate() === last : b.getUTCDate() === Math.min(md, last);
+    }
+    if (x.rep === 'yearly') return a.getUTCDate() === b.getUTCDate() && a.getUTCMonth() === b.getUTCMonth();
+    return false;
+  }
+  // Every entry shown on day k: entries over several days on each of their days, repeats on each date
+  function itemsOn(k) {
+    var out = [];
+    C.events.forEach(function (x) {
+      var len = x.end && x.end > x.day ? between(x.day, x.end) : 0;
+      for (var dd = 0; dd <= len; dd++) {
+        var s = addDays(k, -dd);
+        if (s < x.day && !x.rep) break;
+        if (startsOn(x, s) && x.skip.indexOf(s) === -1) {
+          out.push(Object.assign({}, x, { _start: s, _end: len ? addDays(s, len) : '', _first: dd === 0, _last: dd === len }));
+          break;
+        }
+      }
+    });
+    return out.sort(function (a, b) { var ta = a._first ? (a.time || '99') : '00', tb = b._first ? (b.time || '99') : '00'; return ta < tb ? -1 : ta > tb ? 1 : 0; });
+  }
+  function tasksOn(k) { return all().filter(function (t) { return isTask(t) && onDay(t, k); }); }
+
+  // ---- Colours ----------------------------------------------------------------------------
+  function cat(id) { for (var i = 0; i < C.cats.length; i++) if (C.cats[i].id === id) return C.cats[i]; return null; }
+  function inkFor(hex) { var n = parseInt(String(hex).slice(1), 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255; return (0.299 * r + 0.587 * g + 0.114 * b) > 140 ? '#111111' : '#FFFFFF'; }
+  function hl(c) { return c ? ' style="background:' + esc(c.color) + ';color:' + inkFor(c.color) + '"' : ''; }
+  function isDone(it) { return it.done.indexOf(it._start) !== -1; }
+  function chip(it, big, extra) {
+    var c = cat(it.cat), dl = !!(c && c.deadline), dn = dl && isDone(it), lead = '';
+    if (!big) {
+      if (it._first && it._end) lead = it.time ? '<b>' + esc(it.time) + ' →</b>' : '';
+      else if (it._first) lead = it.time ? '<b>' + esc(it.time) + (it.etime ? '–' + esc(it.etime) : '') + '</b>' : '';
+      else lead = '<b>→' + (it._last && it.etime ? ' ' + esc(it.etime) : '') + '</b>';
+    }
+    return '<span class="c-it' + (c ? '' : ' plain') + (dn ? ' done' : '') + (extra ? ' c-x' : '') + '" role="button" tabindex="0" data-c="item" data-id="' + esc(it.id) + '" data-occ="' + it._start + '"' + hl(c) +
+      ' title="' + esc((it.time ? it.time + ' ' : '') + it.text + (c ? ' · ' + c.name : '')) + '">' +
+      (dl ? '<span class="c-tick' + (dn ? ' on' : '') + '" role="button" data-c="tick" data-id="' + esc(it.id) + '" data-occ="' + it._start + '" aria-label="' + (dn ? 'Mark as not done' : 'Mark as done') + '" title="' + (dn ? 'Done. Click to undo' : 'Mark as done') + '">' + (dn ? TICK : '') + '</span>' : '') +
+      lead + '<span class="c-tx">' + esc(it.text) + '</span>' +
+      (!big && it.rep ? '<span class="c-ln" aria-label="repeats">↻</span>' : '') + (!big && it.link ? '<span class="c-ln" aria-label="has a link">🔗</span>' : '') + '</span>';
+  }
+  var NTH = [[1, 'first'], [2, 'second'], [3, 'third'], [4, 'fourth'], [-1, 'last']];
+  var WDL = [[1, 'Monday'], [2, 'Tuesday'], [3, 'Wednesday'], [4, 'Thursday'], [5, 'Friday'], [6, 'Saturday'], [0, 'Sunday']];
+  function repText(x) {
+    if (x.rep === 'monthly') {
+      var ev = +x.every > 1 ? 'Every ' + x.every + ' months' : 'Every month';
+      if (x.mmode === 'nth') return ev + ' on the ' + (NTH.filter(function (n) { return n[0] === +x.nth; })[0] || [0, ''])[1] + ' ' + (WDL.filter(function (w) { return w[0] === +x.nwd; })[0] || [0, ''])[1];
+      var md = x.mday ? +x.mday : pd(x.day).getUTCDate();
+      return ev + ' on the ' + (md === -1 ? 'last day' : md + '.');
+    }
+    if (x.rep === 'weekly') {
+      var wd = (x.wdays.length ? x.wdays : [dow(x.day)]).slice().sort(function (p, q) { return ((p + 6) % 7) - ((q + 6) % 7); });
+      return (+x.every > 1 ? 'Every ' + x.every + ' weeks' : 'Every week') + ' on ' + wd.map(function (d) { return DAYS[d].slice(0, 3); }).join(', ');
+    }
+    return { daily: 'Every day', yearly: 'Every year' }[x.rep] || '';
+  }
+
+  // ---- Drawing ----------------------------------------------------------------------------
+  function range() {
+    if (!V.from) {
+      var t = S.today;
+      V.from = mondayOf(addDays(t.slice(0, 7) + '-01', -28));   // from about a month back
+      V.to = addDays(t.slice(0, 7) + '-01', 400);              // to about a year ahead
+    }
+  }
+  function render() {
+    var m = $('main'); if (!m || S.view !== 'calendar') return;
+    if (!connected()) { m.innerHTML = connectHtml(); return; }
+    if (!C.loaded) {
+      m.innerHTML = '<div class="c-load">' + (C.err ? '<span class="c-err">' + esc(C.err) + '</span><button class="btn" data-c="retry">Try again</button>' : 'Loading the calendar…') + '</div>';
+      if (!C.err) load(false); return;
+    }
+    load(false);   // fetches again only when the last fetch is over a minute old
+    if (V.sel) { m.innerHTML = dayHtml(V.sel); return; }
+    m.innerHTML = monthHtml();
+    if (V.goToday) { V.goToday = false; setTimeout(function () { jump(S.today, false); }, 0); }
+    setTimeout(label, 0);
+  }
+  function monthHtml() {
+    range();
+    var h = '<div class="c-wrap"><div class="c-head"><div>Wk</div><div>Mon</div><div>Tue</div><div>Wed</div><div>Thu</div><div>Fri</div><div>Sat</div><div>Sun</div></div>' +
+      '<button class="btn c-more-btn" data-c="earlier">Show earlier months</button>';
+    for (var mon = V.from; mon <= V.to; mon = addDays(mon, 7)) {
+      for (var i = 0; i < 7; i++) { var x = addDays(mon, i); if (x.slice(8) === '01') h += '<h2 class="c-month">' + MONTHS[+x.slice(5, 7) - 1] + ' ' + x.slice(0, 4) + '</h2>'; }
+      var wkey = isoYearWeek(mon), wn = isoWeek(mon), note = C.weeks[wkey] || '';
+      h += '<div class="c-week" data-mon="' + mon + '"><button class="c-wk" data-c="week" data-week="' + wkey + '" title="Week ' + wn + ': ' + (note ? 'edit' : 'add') + ' the week note"><span>' + wn + '</span>' + (note ? '' : '<small>+ note</small>') + '</button>' +
+        '<div class="c-wnote' + (note ? '' : ' empty') + '" data-c="week" data-week="' + wkey + '"><b>Week ' + wn + '</b>' + esc(note) + '</div>';
+      for (var j = 0; j < 7; j++) {
+        var k = addDays(mon, j), its = itemsOn(k), ts = P.showTasks ? tasksOn(k) : [], n = 0;
+        h += '<div class="c-day' + (j >= 5 ? ' we' : '') + (k === S.today ? ' today' : '') + '" data-c="day" data-day="' + k + '"><span class="c-dn">' + (k.slice(8) === '01' ? '1 ' + MONTHS[+k.slice(5, 7) - 1].slice(0, 3) : +k.slice(8)) + '</span>' +
+          its.map(function (it) { n++; return chip(it, false, n > 3); }).join('') +
+          ts.map(function (t) { n++; return '<span class="c-task' + (t.state === 'done' ? ' done' : '') + (n > 3 ? ' c-x' : '') + '"><i></i>' + esc(t.text) + '</span>'; }).join('') +
+          (n > 3 ? '<span class="c-plus">+' + (n - 3) + ' more</span>' : '') +
+          '<span class="c-add" role="button" tabindex="0" data-c="add" data-day="' + k + '" aria-label="Add to ' + esc(noDate(k)) + '">+ Add</span></div>';
+      }
+      h += '</div>';
+    }
+    return h + '<button class="btn c-more-btn" data-c="later">Show later months</button></div>';
+  }
+  function dayHtml(k) {
+    var its = itemsOn(k), ts = tasksOn(k), wn = C.weeks[isoYearWeek(k)];
+    return '<div class="c-dv">' +
+      '<div class="c-dvhead"><div><h2>' + esc(longDate(k)) + '</h2><div class="c-sub">' + noDate(k) + ' · Week ' + isoWeek(k) + '</div></div>' +
+      '<div class="c-dvnav"><button class="btn" data-c="prevday" aria-label="Previous day">‹</button><button class="btn" data-c="nextday" aria-label="Next day">›</button><button class="btn" data-c="back">Back to month</button></div></div>' +
+      (wn ? '<div class="c-dvnote"><b>Week note:</b> ' + esc(wn) + '</div>' : '') +
+      '<section><h3>Events and notes</h3><div class="c-list">' + (its.length ? its.map(function (it) {
+        var t0 = it._first ? (it.time || 'All day') : (it._last && it.etime ? 'until ' + it.etime : 'All day');
+        return '<div class="c-row"><span class="c-tm">' + esc(t0) + '</span><div>' + chip(it, true) +
+          (it.link ? '<a href="' + esc(it.link) + '" target="_blank" rel="noopener noreferrer">Open link</a>' : '') +
+          (it._end ? '<span class="c-rng">' + shortD(it._start) + (it.time ? ' ' + esc(it.time) : '') + ' – ' + shortD(it._end) + (it.etime ? ' ' + esc(it.etime) : '') + '</span>' : (it.etime ? '<span class="c-rng">' + esc(it.time || '') + ' – ' + esc(it.etime) + '</span>' : '')) +
+          (it.addr ? '<span class="c-rng">📍 ' + esc(it.addr) + '</span>' : '') +
+          (it.rep ? '<span class="c-rng">↻ ' + esc(repText(it)) + (it.until ? ' until ' + noDate(it.until) : '') + '</span>' : '') + '</div></div>';
+      }).join('') : '<div class="c-empty">Nothing on this day yet.</div>') + '</div></section>' +
+      '<div><button class="btn pri" data-c="add" data-day="' + k + '">+ Add event or note</button></div>' +
+      '<label class="c-toggle"><input type="checkbox" data-c="daytasks"' + (P.dayTasks ? ' checked' : '') + '> Show tasks</label>' +
+      (P.dayTasks ? '<section><h3>Tasks</h3><div class="c-list">' + (ts.length ? ts.map(function (t) {
+        return '<div class="c-dvtask' + (t.state === 'done' ? ' done' : '') + '"><button data-act="tick" data-id="' + esc(t.id) + '" aria-label="Tick off"></button>' + esc(t.text) + '</div>';
+      }).join('') : '<div class="c-empty">No tasks on this day.</div>') + '</div></section>' : '') +
+      '</div>';
+  }
+  function connectHtml() {
+    return '<form class="c-connect" data-c="connectform"><h2>Connect the calendar</h2>' +
+      '<p>The calendar is kept in its own Google Sheet in your <b>personal</b> Google account (the one with SPARK), not in the Hub. Paste the web link and the key from that calendar script. They are only saved in this browser.</p>' +
+      (V.connErr ? '<div class="c-err">' + esc(V.connErr) + '</div>' : '') +
+      '<label>Calendar web link<input id="c_url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" value="' + esc(lget(URL_K)) + '"></label>' +
+      '<label>Calendar key<input id="c_key" type="password" autocomplete="off"></label>' +
+      '<div><button class="btn pri" type="submit">Connect</button></div></form>';
+  }
+  // Puts the week of day k at the top (just under the weekday header)
+  function jump(k, smooth) {
+    var row = document.querySelector('.c-week[data-mon="' + mondayOf(k) + '"]');
+    if (row && row.previousElementSibling && row.previousElementSibling.classList.contains('c-month')) row = row.previousElementSibling;   // keep the month name in view
+    if (row) row.scrollIntoView({ block: 'start', behavior: smooth ? 'smooth' : 'auto' });
+  }
+  // The heading shows the month you are looking at
+  function label() {
+    if (S.view !== 'calendar' || V.sel) return;
+    var head = document.querySelector('.c-head'), h1 = document.querySelector('#top h1'); if (!head || !h1) return;
+    var y = head.getBoundingClientRect().bottom, rows = document.querySelectorAll('.c-week');
+    for (var i = 0; i < rows.length; i++) if (rows[i].getBoundingClientRect().bottom > y + 30) { var mid = addDays(rows[i].dataset.mon, 3); h1.textContent = MONTHS[+mid.slice(5, 7) - 1] + ' ' + mid.slice(0, 4); return; }
+  }
+  window.addEventListener('scroll', label, { passive: true });
+  document.addEventListener('DOMContentLoaded', function () { var m = $('main'); if (m) m.addEventListener('scroll', label, { passive: true }); });
+
+  // ---- Dialogs ------------------------------------------------------------------------------
+  function closeDlg() { var o = $('c_ov'); if (o) o.remove(); V.edit = null; V.pending = null; closeCal(); }
+  function openDlg(html) {
+    var keep = V.edit, keepP = V.pending; closeDlg(); V.edit = keep; V.pending = keepP;
+    var o = document.createElement('div'); o.className = 'c-ov'; o.id = 'c_ov';
+    o.innerHTML = '<div class="c-dlg" role="dialog" aria-modal="true">' + html + '</div>';
+    document.body.appendChild(o);
+    var f = o.querySelector('input:not([type=color]):not([type=checkbox]):not([type=radio]),textarea'); if (f) f.focus();
+  }
+  function swatches(sel) {
+    return '<div class="c-sws" id="c_sws">' + [{ id: '', name: 'No colour' }].concat(C.cats).map(function (c) {
+      var st = c.color ? hl(c) : ' style="background:var(--bg);color:var(--muted);border-color:var(--line)"';
+      return '<button type="button" class="c-sw' + (c.id === sel ? ' sel' : '') + '" data-c="sw" data-sw="' + esc(c.id) + '"' + st + '>' + esc(c.name) + '</button>';
+    }).join('') + '</div>';
+  }
+  var TIN = 'type="text" inputmode="numeric" placeholder="hh:mm" autocomplete="off"';
+  function sel(id, opts, v) { return '<select id="' + id + '">' + opts.map(function (o) { return '<option value="' + o[0] + '"' + (String(o[0]) === String(v) ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>'; }
+  function itemDlg(day, it) {
+    var series = !!(it && it.rep);
+    V.edit = { id: it ? it.id : null, cat: it ? it.cat : '', occ: day, series: series };
+    var shift = it ? between(it.day, day) : 0, endDay = it && it.end ? addDays(it.end, shift) : '';
+    var adv = !!(it && (it.addr || it.rep)), mon = it && it.rep === 'monthly', d0 = pd(day);
+    var days = []; for (var i = 1; i <= 31; i++) days.push([i, i + '.']); days.push([-1, 'last day']);
+    openDlg('<h2>' + (it ? 'Edit entry' + (series ? ' <span class="meta">(repeats)</span>' : '') : 'Add to ' + esc(longDate(day))) + '</h2>' +
+      '<label>Text<input id="cf_text" value="' + (it ? esc(it.text) : '') + '" placeholder="Event, deadline or note" maxlength="300"></label>' +
+      '<div class="c-fr"><label>Starts' + dIn('id="cf_day"', day) + '</label><label>Time (optional)<input id="cf_time" ' + TIN + ' value="' + esc(it ? it.time : '') + '"></label></div>' +
+      '<div class="c-fr"><label>Ends (optional, for several days)' + dIn('id="cf_end"', endDay) + '</label><label>End time (optional)<input id="cf_etime" ' + TIN + ' value="' + esc(it ? it.etime : '') + '"></label></div>' +
+      '<label>Link (optional)<span class="c-lrow"><input type="url" id="cf_link" value="' + esc(it ? it.link : '') + '" placeholder="https://…" maxlength="1000"><a class="btn" id="cf_open" target="_blank" rel="noopener noreferrer" href="' + esc(it && it.link ? it.link : '#') + '"' + (it && it.link ? '' : ' hidden') + '>Open</a></span></label>' +
+      '<label>Colour</label>' + swatches(V.edit.cat) +
+      '<div><button type="button" class="c-linkbtn" data-c="moreopts">' + (adv ? 'Fewer options ▾' : 'More options ▸') + '</button></div>' +
+      '<div id="cf_adv" class="c-adv"' + (adv ? '' : ' hidden') + '>' +
+        '<label>Address<input id="cf_addr" value="' + esc(it ? it.addr : '') + '" placeholder="Where it happens" maxlength="300"></label>' +
+        '<div class="c-fr"><label>Repeats' + sel('cf_rep', [['', 'Does not repeat'], ['daily', 'Every day'], ['weekly', 'Weekly (pick days)'], ['monthly', 'Monthly (pick a date or weekday)'], ['yearly', 'Every year']], it ? it.rep : '') + '</label>' +
+        '<label>Until (optional)' + dIn('id="cf_until"', it ? it.until : '') + '</label></div>' +
+        '<div id="cf_wk" class="c-wkopts"' + (it && it.rep === 'weekly' ? '' : ' hidden') + '><span>Every</span><input id="cf_every" class="c-num" type="text" inputmode="numeric" value="' + (it && it.rep === 'weekly' && it.every ? esc(it.every) : 1) + '" aria-label="Number of weeks"><span>week(s) on</span><div class="c-wdays">' +
+          [1, 2, 3, 4, 5, 6, 0].map(function (w) { var on = it && it.wdays.length ? it.wdays.indexOf(w) !== -1 : w === d0.getUTCDay(); return '<label class="c-wd"><input type="checkbox" data-wd="' + w + '"' + (on ? ' checked' : '') + '>' + DAYS[w].slice(0, 3) + '</label>'; }).join('') + '</div></div>' +
+        '<div id="cf_mo" class="c-moopts"' + (mon ? '' : ' hidden') + '>' +
+          '<div class="c-wkopts"><span>Every</span><input id="cf_mevery" class="c-num" type="text" inputmode="numeric" value="' + (mon && it.every ? esc(it.every) : 1) + '" aria-label="Number of months"><span>month(s)</span></div>' +
+          '<label class="c-radio"><input type="radio" name="cf_mmode" value="day"' + (!mon || it.mmode !== 'nth' ? ' checked' : '') + '> On the ' + sel('cf_mday', days, mon && it.mday ? it.mday : d0.getUTCDate()) + '</label>' +
+          '<label class="c-radio"><input type="radio" name="cf_mmode" value="nth"' + (mon && it.mmode === 'nth' ? ' checked' : '') + '> On the ' + sel('cf_nth', NTH, mon && it.nth ? it.nth : Math.min(4, Math.ceil(d0.getUTCDate() / 7))) + sel('cf_nwd', WDL, mon && it.nwd !== '' && it.nwd != null ? it.nwd : d0.getUTCDay()) + '</label>' +
+          '<p class="c-note">On the 31st, months with fewer days use their last day.</p></div>' +
+      '</div>' +
+      '<div class="c-btns">' + (it ? '<button class="btn c-left" data-c="del">Delete</button>' : '') + '<button class="btn" data-c="cancel">Cancel</button><button class="btn pri" data-c="save">Save</button></div>');
+  }
+  function readForm() {
+    var bad = false;
+    function f(id, fn) { var el = $(id), v = fn(el.value); el.classList.toggle('bad', v === null); if (v === null && !bad) { bad = true; el.focus(); } return v; }
+    var txt = $('cf_text').value.trim(); if (!txt) { $('cf_text').focus(); return null; }
+    var day = f('cf_day', parseNo), time = f('cf_time', parseT), en = f('cf_end', parseNo), et = f('cf_etime', parseT), until = f('cf_until', parseNo);
+    if (day === '') { $('cf_day').classList.add('bad'); $('cf_day').focus(); bad = true; }
+    if (bad) { toast('Dates as dd.mm.yyyy, times as hh:mm (24 hours)'); return null; }
+    var lk = $('cf_link').value.trim();
+    var r = { text: txt, day: day, time: time, end: en && en > day ? en : '', etime: et, cat: V.edit.cat,
+      link: lk && !/^https?:\/\//i.test(lk) ? 'https://' + lk : lk, addr: $('cf_addr').value.trim(), rep: $('cf_rep').value,
+      every: '', wdays: [], mmode: '', mday: '', nth: '', nwd: '' };
+    r.until = r.rep ? until : '';
+    if (r.rep === 'weekly') {
+      r.every = String(Math.max(1, parseInt($('cf_every').value, 10) || 1));
+      r.wdays = [].slice.call(document.querySelectorAll('#c_ov [data-wd]:checked')).map(function (c) { return +c.dataset.wd; });
+      if (!r.wdays.length) r.wdays = [dow(day)];
+    } else if (r.rep === 'monthly') {
+      r.every = String(Math.max(1, parseInt($('cf_mevery').value, 10) || 1));
+      r.mmode = (document.querySelector('#c_ov [name=cf_mmode]:checked') || {}).value || 'day';
+      r.mday = $('cf_mday').value; r.nth = $('cf_nth').value; r.nwd = $('cf_nwd').value;
+    }
+    return r;
+  }
+  function find(id) { return C.events.filter(function (x) { return x.id === id; })[0]; }
+  function save() {
+    var r = readForm(); if (!r) return;
+    var ed = V.edit;
+    if (ed.id && ed.series) { V.pending = { kind: 'save', rec: r, ed: ed }; askScope('save'); return; }
+    var old = ed.id ? find(ed.id) : null;
+    putEvent(norm(Object.assign({ id: ed.id || newCid(), skip: [], done: [] }, old ? { skip: old.skip, done: old.done, created: old.created } : {}, r)));
+    closeDlg();
+  }
+  function askScope(kind) {
+    var ed = V.pending ? V.pending.ed : V.edit;
+    if (!V.pending) V.pending = { kind: kind, ed: ed };
+    openDlg('<h2>' + (kind === 'del' ? 'Delete' : 'Change') + ' a repeating entry</h2><p class="c-note">This entry repeats. Do you want to ' + (kind === 'del' ? 'delete' : 'change') + ' only ' + esc(longDate(ed.occ)) + ', or every date in the series?</p>' +
+      '<div class="c-btns"><button class="btn c-left" data-c="cancel">Cancel</button><button class="btn" data-c="one">Only this date</button><button class="btn pri" data-c="alld">All dates</button></div>');
+  }
+  function applyScope(scope) {
+    var p = V.pending; if (!p) return closeDlg();
+    var src = find(p.ed.id); if (!src) return closeDlg();
+    src = Object.assign({}, src);
+    if (scope === 'one') {
+      src.skip = src.skip.concat([p.ed.occ]); putEvent(src);
+      if (p.kind === 'save') putEvent(norm(Object.assign({ id: newCid(), skip: [], done: src.done.indexOf(p.ed.occ) !== -1 && p.rec.day === p.ed.occ ? [p.ed.occ] : [] }, p.rec, { rep: '', until: '', every: '', wdays: [], mmode: '', mday: '', nth: '', nwd: '' })));
+    } else if (p.kind === 'del') delEvent(src.id);
+    else {
+      // All dates: move the whole series by as much as this date was moved
+      var shift = between(p.ed.occ, p.rec.day), len = p.rec.end ? between(p.rec.day, p.rec.end) : 0, start = addDays(src.day, shift);
+      putEvent(norm(Object.assign(src, p.rec, { day: start, end: len ? addDays(start, len) : '' })));
+    }
+    closeDlg();
+  }
+  function weekDlg(wkey) {
+    V.edit = { week: wkey };
+    openDlg('<h2>Note for week ' + (+wkey.split('W')[1]) + '</h2><label>Week note<textarea id="cf_week" rows="3" maxlength="1000" placeholder="Shown across the whole week (Shift+Enter for a new line)">' + esc(C.weeks[wkey] || '') + '</textarea></label>' +
+      '<div class="c-btns">' + (C.weeks[wkey] ? '<button class="btn c-left" data-c="delweek">Remove note</button>' : '') + '<button class="btn" data-c="cancel">Cancel</button><button class="btn pri" data-c="saveweek">Save</button></div>');
+  }
+  function saveWeek(text) {
+    var k = V.edit.week; if (text) C.weeks[k] = text; else delete C.weeks[k];
+    closeDlg(); render();
+    api('saveWeek', [k, text], function () { setSave('Saved'); }, failed);
+  }
+  function colsDlg() {
+    V.edit = { cols: true };
+    openDlg('<h2>Colours</h2><div class="c-catlist">' + C.cats.map(function (c, i) {
+      return '<div class="c-catrow"><input type="color" id="cc_' + i + '" value="' + esc(c.color) + '" aria-label="Colour for ' + esc(c.name) + '"><input class="c-name" id="cn_' + i + '" value="' + esc(c.name) + '" maxlength="60" aria-label="Name">' +
+        '<label class="c-dlflag"><input type="checkbox" id="cd_' + i + '"' + (c.deadline ? ' checked' : '') + '> Deadline</label><button class="c-x" data-c="delcat" data-i="' + i + '" title="Remove this colour" aria-label="Remove">✕</button></div>';
+    }).join('') + '</div>' +
+      '<div class="c-catrow"><input type="color" id="cc_new" value="#FFD966" aria-label="New colour"><input class="c-name" id="cn_new" placeholder="New colour category" maxlength="60"><button class="btn" data-c="addcat">Add</button></div>' +
+      '<p class="c-note">Deadline colours get a tick button, so you can mark them as done.</p>' +
+      '<div class="c-btns"><button class="btn c-left" data-c="defcols">Back to my defaults</button><button class="btn" data-c="cancel">Cancel</button><button class="btn pri" data-c="savecols">Save</button></div>');
+    V.cols = JSON.parse(JSON.stringify(C.cats));
+  }
+  // Keeps what was typed in the colour dialog before it is drawn again
+  function keepCols() {
+    V.cols.forEach(function (c, i) { var col = $('cc_' + i), nm = $('cn_' + i), d = $('cd_' + i); if (col) c.color = col.value.toUpperCase(); if (nm && nm.value.trim()) c.name = nm.value.trim(); if (d) c.deadline = d.checked; });
+  }
+  function redrawCols() { var keep = C.cats; C.cats = V.cols; var v = V.cols; colsDlg(); V.cols = v; C.cats = keep; }
+
+  // ---- Clicks -----------------------------------------------------------------------------
+  document.addEventListener('click', function (e) {
+    var t = e.target;
+    if (t.id === 'c_ov') { closeDlg(); return; }
+    var el = t.closest('[data-c]'); if (!el) return;
+    var a = el.dataset.c;
+    if (a === 'connectform' || a === 'daytasks') return;
+    e.preventDefault();
+    if (a === 'tick') {
+      e.stopPropagation();
+      var x = find(el.dataset.id); if (!x) return;
+      x = Object.assign({}, x); var o = el.dataset.occ;
+      x.done = x.done.indexOf(o) !== -1 ? x.done.filter(function (d) { return d !== o; }) : x.done.concat([o]);
+      putEvent(x); return;
+    }
+    if (a === 'item') { var it = find(el.dataset.id); if (it) itemDlg(el.dataset.occ || it.day, it); return; }
+    if (a === 'add') { itemDlg(el.dataset.day, null); return; }
+    if (a === 'week') { weekDlg(el.dataset.week); return; }
+    if (a === 'day') { V.sel = el.dataset.day; render(); $('main').scrollTop = 0; window.scrollTo(0, 0); return; }
+    if (a === 'back') { var k = V.sel; V.sel = ''; render(); jump(k, false); return; }
+    if (a === 'prevday' || a === 'nextday') { V.sel = addDays(V.sel, a === 'prevday' ? -1 : 1); render(); return; }
+    if (a === 'today') { V.sel = ''; render(); jump(S.today, true); return; }
+    if (a === 'tasks') { P.showTasks = !P.showTasks; savePrefs(); renderTop(); render(); return; }
+    if (a === 'cols') { colsDlg(); return; }
+    if (a === 'retry') { C.err = ''; render(); return; }
+    if (a === 'earlier') {
+      var m = $('main'), before = document.documentElement.scrollHeight, beforeM = m.scrollHeight;
+      V.from = addDays(V.from, -26 * 7); render();
+      m.scrollTop += m.scrollHeight - beforeM; window.scrollBy(0, document.documentElement.scrollHeight - before); return;
+    }
+    if (a === 'later') { V.to = addDays(V.to, 26 * 7); render(); return; }
+    if (a === 'forget') { forget(); V.connErr = ''; setSave('The calendar link and key were removed from this browser'); render(); if (S.view === 'settings') renderMain(); return; }
+    if (a === 'reconnect') { forget(); V.connErr = ''; S.view = 'calendar'; window.render(); return; }
+    // In a dialog
+    if (a === 'cancel') { closeDlg(); return; }
+    if (a === 'save') { save(); return; }
+    if (a === 'del') { if (V.edit.series) { V.pending = null; askScope('del'); return; } delEvent(V.edit.id); closeDlg(); return; }
+    if (a === 'one' || a === 'alld') { applyScope(a === 'one' ? 'one' : 'all'); return; }
+    if (a === 'moreopts') { var adv = $('cf_adv'); adv.hidden = !adv.hidden; el.textContent = adv.hidden ? 'More options ▸' : 'Fewer options ▾'; return; }
+    if (a === 'sw') { V.edit.cat = el.dataset.sw; document.querySelectorAll('#c_sws .c-sw').forEach(function (b) { b.classList.toggle('sel', b === el); }); return; }
+    if (a === 'saveweek') { saveWeek($('cf_week').value.trim()); return; }
+    if (a === 'delweek') { saveWeek(''); return; }
+    if (a === 'addcat') {
+      var nm = $('cn_new').value.trim(); if (!nm) { $('cn_new').focus(); return; }
+      keepCols(); V.cols.push({ id: 'k' + Date.now().toString(36), name: nm, color: $('cc_new').value.toUpperCase(), deadline: false }); redrawCols(); return;
+    }
+    if (a === 'delcat') { keepCols(); V.cols.splice(+el.dataset.i, 1); redrawCols(); return; }
+    if (a === 'defcols') { V.cols = JSON.parse(JSON.stringify(DEF_CATS)); redrawCols(); return; }
+    if (a === 'savecols') {
+      keepCols(); C.cats = V.cols; closeDlg(); render();
+      api('saveColours', [C.cats], function () { setSave('Saved'); }, failed); return;
+    }
+  });
+  document.addEventListener('submit', function (e) {
+    if (!e.target.closest('[data-c="connectform"]')) return;
+    e.preventDefault();
+    var url = $('c_url').value.trim(), key = $('c_key').value.trim();
+    if (!validUrl(url)) { V.connErr = 'That is not a Google Apps Script web link (it should start with https://script.google.com/macros/s/ and end with /exec).'; render(); return; }
+    if (!key) { $('c_key').focus(); return; }
+    V.connErr = ''; $('main').querySelector('button[type=submit]').textContent = 'Checking…';
+    api('getAll', [], function (d) {
+      var kept = lset(URL_K, url) & lset(KEY_K, key);
+      take(d); V.goToday = true; render();
+      if (!kept) toast('This browser won\'t save the calendar key (private window?), so it works until you close the page.');
+    }, function (msg) { V.connErr = msg === 'Wrong key' ? 'The key was not accepted. Check it and try again.' : msg; render(); }, url, key);
+  });
+  document.addEventListener('change', function (e) {
+    if (e.target.dataset && e.target.dataset.c === 'daytasks') { P.dayTasks = e.target.checked; savePrefs(); render(); }
+    if (e.target.id === 'cf_rep') { $('cf_wk').hidden = e.target.value !== 'weekly'; $('cf_mo').hidden = e.target.value !== 'monthly'; }
+  });
+  document.addEventListener('input', function (e) {
+    if (e.target.id === 'cf_link') { var o = $('cf_open'), v = e.target.value.trim(); o.hidden = !v; o.href = v && !/^https?:\/\//i.test(v) ? 'https://' + v : (v || '#'); }
+  });
+  // Keys inside a calendar dialog stay there (the board's shortcuts don't react); Esc closes, Enter saves.
+  document.addEventListener('keydown', function (e) {
+    var o = $('c_ov');
+    if (o && (o.contains(e.target) || e.key === 'Escape')) {
+      e.stopPropagation();
+      if (e.key === 'Escape') { if ($('calpop')) closeCal(); else closeDlg(); e.preventDefault(); }
+      else if (e.key === 'Enter' && (e.target.tagName === 'INPUT' || (e.target.id === 'cf_week' && !e.shiftKey))) { var b = o.querySelector('[data-c="save"],[data-c="saveweek"]'); if (b) { e.preventDefault(); closeCal(); b.click(); } }
+      return;
+    }
+    if (S.view === 'calendar' && V.sel && e.key === 'Escape' && !$('menu')) { V.sel = ''; render(); }
+    // A chip or "+ Add" picked with the keyboard opens like a click
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.dataset && /^(item|add|tick)$/.test(e.target.dataset.c || '')) { e.preventDefault(); e.target.click(); }
+  }, true);
+
+  return {
+    render: render,
+    load: load,
+    connected: connected,
+    // Coming into the calendar: start at today's week and fetch fresh events
+    enter: function () { V.sel = ''; V.goToday = true; load(false); },
+    title: function () { return V.sel ? longDate(V.sel) : MONTHS[+S.today.slice(5, 7) - 1] + ' ' + S.today.slice(0, 4); },
+    tools: function () {
+      return '<button class="btn" data-c="today">Today</button><button class="btn' + (P.showTasks ? ' on' : '') + '" data-c="tasks" aria-pressed="' + P.showTasks + '" title="Show the tasks placed on each day">' + (P.showTasks ? 'Hide tasks' : 'Show tasks') + '</button><button class="btn" data-c="cols">Colours</button>';
+    },
+    settingsHtml: function () {
+      return '<section><h3>Calendar</h3><div class="srow"><label>On this device</label><span class="meta">' + (connected() ? 'Connected to your calendar sheet (personal Google account).' : 'Not connected. Open the Calendar tab to connect.') + '</span></div>' +
+        (connected() ? '<div class="srow"><label>Connection</label><button class="btn" data-c="reconnect">Use another link or key</button> <button class="btn" data-c="forget">Forget the calendar key on this device</button></div>' : '') + '</section>';
+    }
+  };
+})();
 
 // ---- Start -------------------------------------------------------------------------------
 load(false);
