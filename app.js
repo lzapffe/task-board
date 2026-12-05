@@ -924,7 +924,7 @@ function openDatePop(id, field, anchor) {
   var m = document.createElement('div');
   m.className = 'menu'; m.id = 'menu'; m.style.width = '260px';
   m.innerHTML = '<label>' + (field === 'deadline' ? 'Deadline' : 'Day') + ' (dd.mm.yyyy, then OK or Enter)</label><div class="row">' + dIn('id="dp_in" data-ok="dp"', t[field]) + '<button class="btn pri" data-dateok>OK</button></div>' +
-    '<div class="row"><button class="btn" data-dp="today">Today</button><button class="btn" data-dp="tomorrow">Tomorrow</button><button class="btn" data-dp="mon">Next Mon</button><button class="btn" data-dp="sat">Saturday</button><button class="btn" data-dp="">' + (field === 'deadline' ? 'No deadline' : 'No date') + '</button></div>';
+    '<div class="row"><button class="btn" data-dp="today">Today</button><button class="btn" data-dp="tomorrow">Tomorrow</button><button class="btn" data-dp="mon">Next Mon</button><button class="btn" data-dp="wkthis">This weekend</button><button class="btn" data-dp="wknext">Next weekend</button><button class="btn" data-dp="">' + (field === 'deadline' ? 'No deadline' : 'No date') + '</button></div>';
   document.body.appendChild(m);
   var r = anchor.getBoundingClientRect();
   m.style.top = fitTop(m, r) + 'px';
@@ -954,9 +954,10 @@ function duplicateTask(id) {
   change(list);
   return first;
 }
-function applyDate(id, field, value) {
-  if (field === 'deadline') change([[id, { deadline: value }]]);
-  else moveTo([id], value);
+function applyDate(id, field, value, weekend) {
+  // This/Next weekend as a deadline = that weekend's Sunday (the end of it); as a day = a whole-weekend task
+  if (field === 'deadline') change([[id, { deadline: weekend && value ? addDays(value, dow(value) === 6 ? 1 : 0) : value }]]);
+  else moveTo([id], value, weekend ? { span: 'weekend' } : undefined);
   closeMenu();
 }
 
@@ -1341,7 +1342,7 @@ function renderSel() {
     (ids.length ? '<button class="btn" data-act="bulkmenu" title="Change details for all selected tasks">⋯ Edit all</button><button class="btn" data-act="bulkcat" title="Move all selected tasks to a category">Category</button>' : '') +
     '<button class="btn" data-act="bulk" data-to="today">Today</button><button class="btn" data-act="bulk" data-to="tomorrow">Tomorrow</button>' +
     '<button class="btn" data-act="bulk" data-to="mon">Next Monday</button><button class="btn" data-act="bulk" data-to="week">+1 week</button>' +
-    '<button class="btn" data-act="bulk" data-to="sat">Saturday</button><button class="btn" data-act="bulk" data-to="">No date</button>' +
+    '<button class="btn" data-act="bulk" data-to="wkthis">This weekend</button><button class="btn" data-act="bulk" data-to="wknext">Next weekend</button><button class="btn" data-act="bulk" data-to="">No date</button>' +
     dIn('id="bulkdate" data-ok="bulk" aria-label="Move to date"', '', 'Date') + '<button class="btn" data-dateok>OK</button><button class="btn" data-act="bulk" data-to="must">Must do</button>' +
     '<button class="btn" data-act="bulk" data-to="done">Done</button><button class="btn warn" data-act="bulk" data-to="delete">Delete</button><button class="linkbtn" data-act="clearsel">' + (S.selMode ? 'Cancel' : 'Clear') + '</button>';
 }
@@ -1371,7 +1372,7 @@ function bulkTarget(to) {
   if (to === 'today') return S.today;
   if (to === 'tomorrow') return addDays(S.today, 1);
   if (to === 'mon') return nextWeekday(1);
-  if (to === 'sat') return dow(S.today) === 6 ? S.today : nextWeekday(6);
+  if (to === 'wkthis' || to === 'wknext') return weekendDay(to === 'wknext');
   if (to === 'week') return null;
   return to;
 }
@@ -1750,7 +1751,7 @@ document.addEventListener('click', function (e) {
     return;
   }
   // Date picker buttons
-  if (el.dataset.dp !== undefined && menu) { applyDate(menu.dataset.id, menu.dataset.f, bulkTarget(el.dataset.dp)); return; }
+  if (el.dataset.dp !== undefined && menu) { applyDate(menu.dataset.id, menu.dataset.f, bulkTarget(el.dataset.dp), /^wk(this|next)$/.test(el.dataset.dp)); return; }
   // Look settings
   if (el.dataset.look) { saveSetting(el.dataset.look, el.dataset.v); applyLook(); render(); return; }
   // Category colour in the ⋯ menu (saved straight away)
@@ -1885,7 +1886,7 @@ document.addEventListener('click', function (e) {
     else if (to2 === 'done') change(sel.map(function (x) { return [x, { state: 'done' }]; }));
     else if (to2 === 'must') change(sel.map(function (x) { return [x, { must: 'yes' }]; }));
     else if (to2 === 'week') change(sel.map(function (x) { return [x, { day: addDays(S.tasks[x].day || S.today, 7), carried: '' }]; }));
-    else moveTo(sel, bulkTarget(to2));
+    else moveTo(sel, bulkTarget(to2), /^wk(this|next)$/.test(to2) ? { span: 'weekend' } : undefined);
     if (S.selMode) endSelMode(); else { S.sel = {}; render(); }
   }
   else if (act === 'clearsel') { if (S.selMode) endSelMode(); else { S.sel = {}; render(); } }
@@ -2368,22 +2369,6 @@ var CAL = (function () {
   function chipsFor(k) { return eventsOn(k).map(band).join('') + legacy(k).map(legacyChip).join(''); }
   // Calendar events for a quick task-page row: '' when there are none
   function stack(k) { var h = chipsFor(k); return h ? '<div class="c-cal">' + h + '</div>' : ''; }
-  // Moves the old fixed times (today and later) into the calendar, one at a time; each is deleted
-  // from the Hub only after the calendar has saved it, so nothing is lost or doubled if it stops halfway.
-  function oldFixed() { return all().filter(function (t) { return t.kind === 'event' && t.day && t.day >= S.today; }); }
-  function migrate() {
-    var list = oldFixed(); if (!list.length) return;
-    if (!confirm('Move ' + list.length + ' fixed time' + (list.length > 1 ? 's' : '') + ' (today and later) into the calendar? They are deleted from the Hub once the calendar has saved them.')) return;
-    var done = 0;
-    (function next() {
-      if (!list.length) { setSave('Moved ' + done + ' fixed time' + (done === 1 ? '' : 's') + ' to the calendar'); load(true); window.render(); return; }
-      var t = list.shift(), p = String(t.time || '').split('-');
-      var ev = norm({ id: newCid(), day: t.day, time: parseT(p[0]) || '', end: '', etime: parseT(p[1] || '') || '', text: t.text, cat: '', link: '', addr: '', rep: '', every: '', wdays: [], mmode: '', mday: '', nth: '', nwd: '', until: '', skip: [], done: [] });
-      setSave('Moving fixed times… ' + (done + 1));
-      api('saveEvent', [ev], function () { C.events.push(ev); change([[t.id, null]]); done++; next(); },
-        function (msg) { setSave('Stopped after ' + done + ' moved (' + msg + '). Press the button again to move the rest.', true); window.render(); });
-    })();
-  }
   // Quick add and the review card's meeting row: "13:00" or "13:00-14:30" + text on a day
   function quick(day, time, text) {
     if (!connected()) { toast('Connect the calendar first (Calendar tab)'); return false; }
@@ -2629,7 +2614,6 @@ var CAL = (function () {
     if (a === 'today') { V.sel = ''; render(); jump(S.today, true); return; }
     if (a === 'tasks') { P.showTasks = !P.showTasks; savePrefs(); renderTop(); render(); return; }
     if (a === 'cols') { colsDlg(); return; }
-    if (a === 'migrate') { migrate(); return; }
     if (a === 'weekcal') { P.weekCal = !P.weekCal; savePrefs(); window.render(); return; }
     if (a === 'retry') { C.err = ''; render(); return; }
     if (a === 'earlier') {
@@ -2718,7 +2702,7 @@ var CAL = (function () {
     settingsHtml: function () {
       return '<section><h3>Calendar</h3><div class="srow"><label>On this device</label><span class="meta">' + (connected() ? 'Connected to your calendar sheet (personal Google account).' : 'Not connected. Open the Calendar tab to connect.') + '</span></div>' +
         (connected() ? '<div class="srow"><label>Connection</label><button class="btn" data-c="reconnect">Use another link or key</button> <button class="btn" data-c="forget">Forget the calendar key on this device</button></div>' : '') +
-        (connected() && oldFixed().length ? '<div class="srow"><label>Old fixed times</label><button class="btn pri" data-c="migrate">Move ' + oldFixed().length + ' fixed time' + (oldFixed().length > 1 ? 's' : '') + ' to the calendar</button></div>' : '') + '</section>';
+        '</section>';
     }
   };
 })();
