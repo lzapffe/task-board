@@ -148,7 +148,28 @@ function nearestCat(t) { var p = t && S.tasks[t.parent], g = 0; while (p && p.ki
 function noteCat(id) { var c = nearestCat(S.tasks[id]); if (c) store('lastcat', c); }
 function hasTag(t, tag) { return tagsOf(t).some(function (x) { return x.toLowerCase() === tag; }); }
 function all() { return Object.keys(S.tasks).map(function (k) { return S.tasks[k]; }); }
-function isTask(t) { return t.kind === 'task'; }
+// isTask: a task that is shown on the board. Hidden tasks (patch 25) are left out until their show date;
+// isTaskAll also counts them (used where a change must reach hidden tasks too).
+function isTaskAll(t) { return t.kind === 'task'; }
+function isTask(t) { return t.kind === 'task' && !hid(t); }
+// When a hidden task shows up: its "Show from" date, otherwise 1 week before its day, otherwise 2 weeks before its deadline ('' = only by hand).
+function showFrom(t) { return t.show_from || (t.day ? addDays(t.day, -7) : (t.deadline ? addDays(t.deadline, -14) : '')); }
+// Hidden right now: marked hidden and its show date hasn't come yet (a subtask of a hidden task is hidden too).
+function hid(t) {
+  var g = 0;
+  while (t && g++ < 20) {
+    if (t.hidden === 'yes' && t.state !== 'done') { var sf = showFrom(t); if (!sf || sf > S.today) return true; }
+    t = S.tasks[t.parent]; if (!t || t.kind !== 'task') return false;
+  }
+  return false;
+}
+function hidLabel(t) { var sf = showFrom(t); return sf ? 'hidden until ' + shortDate(sf) : 'hidden'; }
+// This weekend / Next weekend (patch 25): on Saturday or Sunday, "this weekend" is the one you're in.
+function weekendDay(next) {
+  var w = dow(S.today), d = w === 6 || w === 0 ? S.today : addDays(S.today, 6 - w);
+  if (!next) return d;
+  return w === 0 ? addDays(S.today, 6) : addDays(w === 6 ? S.today : d, 7);
+}
 // A fixed time, shown with an en dash when it has an end ("13:00-14:00" -> "13:00–14:00").
 function timeText(s) { return esc(String(s || '').replace('-', '–')); }
 
@@ -357,7 +378,7 @@ function followChanges(list) {
     if (patch.day !== undefined && patch.day !== t.day && t.day) {
       descendants(id).forEach(function (d) {
         var x = S.tasks[d];
-        if (x && isTask(x) && x.state !== 'done' && x.day === t.day) add(d, { day: patch.day, carried: '' });
+        if (x && isTaskAll(x) && x.state !== 'done' && x.day === t.day) add(d, { day: patch.day, carried: '' });
       });
     }
     if (patch.state === 'done' && t.state !== 'done' && !t.work_of) openSessions().forEach(function (x) { add(x.id, null); });
@@ -388,7 +409,7 @@ function cycle(id, mode) {
   var patch = { state: next };
   if (cnt && mode !== 'start') patch = next === 'open' ? { state: 'open', count: '0' } : { state: 'done', count: t.count_of };
   // Done ahead of time (a future day): it moves to today. Done on a past day: it stays there and counts on that day.
-  if (patch.state === 'done' && t.state !== 'done' && isTask(t)) {
+  if (patch.state === 'done' && t.state !== 'done' && isTaskAll(t)) {
     if (t.day && t.day > S.today) { patch.day = S.today; patch.carried = ''; }
     else if (t.day && t.day < S.today) patch.done_at = t.day + 'T16:00:00';
     // No day yet (and not a subtask of a task): it goes on today, so it shows in today's Done
@@ -414,10 +435,10 @@ function cycle(id, mode) {
   var list = [[id, patch]], burstEl = null;
   if ((patch.state === 'done') && t.parent && S.tasks[t.parent] && S.tasks[t.parent].kind === 'task') {
     var p = S.tasks[t.parent];
-    var sibs = kids(p.list, p.id).filter(isTask);
+    var sibs = kids(p.list, p.id).filter(isTaskAll);
     if (sibs.every(function (s) { return s.id === id || s.state === 'done'; }) && p.state !== 'done') { list.push([p.id, { state: 'done' }]); burstEl = 'parent'; }
   }
-  if (patch.state === 'done' && kids(t.list, t.id).some(isTask)) burstEl = 'parent';
+  if (patch.state === 'done' && kids(t.list, t.id).some(isTaskAll)) burstEl = 'parent';
   // A "work on" session ticked off: the big task counts as started
   var big = t.work_of && S.tasks[t.work_of];
   if (patch.state === 'done' && big && (big.state || 'open') === 'open') list.push([big.id, { state: 'started' }]);
@@ -565,7 +586,7 @@ function onDay(t, d) { return t.day === d || isBackupOn(t, d); }
 function addBackup(ids, d) {
   var list = [];
   ids.forEach(function (id) {
-    var t = S.tasks[id]; if (!t || !isTask(t) || !d) return;
+    var t = S.tasks[id]; if (!t || !isTaskAll(t) || !d) return;
     if (!t.day) { list.push([id, { day: d, carried: '' }]); return; }
     if (d === t.day) return;
     var all2 = backups(t).concat([d, t.day]).filter(function (x, i, a) { return a.indexOf(x) === i; }).sort();
@@ -585,8 +606,8 @@ function actionToast(msg, label, fn) {
 }
 // Make tasks subtasks of a task (drag onto the middle of it, or "Subtask of" in ⋯). They take its day.
 function nestInto(ids, targetId) {
-  var target = S.tasks[targetId]; if (!target || !isTask(target) || target.work_of) return;
-  var ok = ids.filter(function (id) { var t = S.tasks[id]; return t && isTask(t) && !t.work_of && id !== targetId && descendants(id).indexOf(targetId) === -1; });
+  var target = S.tasks[targetId]; if (!target || !isTaskAll(target) || target.work_of) return;
+  var ok = ids.filter(function (id) { var t = S.tasks[id]; return t && isTaskAll(t) && !t.work_of && id !== targetId && descendants(id).indexOf(targetId) === -1; });
   if (!ok.length) return;
   var list = ok.map(function (id, i) { return [id, { parent: targetId, list: target.list, pos: String(Date.now() + i), day: target.day, span: target.span, carried: '' }]; });
   ok.forEach(function (id) { descendants(id).forEach(function (d) { if (S.tasks[d].list !== target.list) list.push([d, { list: target.list }]); }); });
@@ -823,7 +844,7 @@ function renderTriage() {
       '<span class="meta">' + esc(x.why) + (c ? ' · ' + esc(pathText(t)) : '') + (t.deadline && x.why.indexOf('ue ') === -1 ? ' · due ' + esc(shortDate(t.deadline)) : '') + '</span></div></div>' +
       (!c ? '<label class="meta rv-cat">Category <select data-tgcat="' + t.id + '"><option value="">(none)</option>' + categories(t.list).map(function (k) { return '<option value="' + k.t.id + '">' + '· '.repeat(k.depth) + esc(k.t.text) + '</option>'; }).join('') + '</select></label>' : '') +
       '<div class="row">' +
-      '<button class="btn pri" data-tg="today" data-id="' + t.id + '">' + (t.day === S.today ? 'Keep today' : 'Today') + '</button><button class="btn" data-tg="tomorrow" data-id="' + t.id + '">Tomorrow</button><button class="btn" data-tg="mon" data-id="' + t.id + '">Next Mon</button><button class="btn" data-tg="weekend" data-id="' + t.id + '">Weekend</button>' +
+      '<button class="btn pri" data-tg="today" data-id="' + t.id + '">' + (t.day === S.today ? 'Keep today' : 'Today') + '</button><button class="btn" data-tg="tomorrow" data-id="' + t.id + '">Tomorrow</button><button class="btn" data-tg="mon" data-id="' + t.id + '">Next Mon</button><button class="btn" data-tg="weekend" data-id="' + t.id + '">This weekend</button><button class="btn" data-tg="wknext" data-id="' + t.id + '">Next weekend</button>' +
       dIn('data-tgdate="' + t.id + '" data-ok="tg" aria-label="Pick a day"', '', 'Day') + '<button class="btn" data-dateok>OK</button><button class="btn" data-tg="nodate" data-id="' + t.id + '">No date</button>' +
       '<button class="btn" data-tg="done" data-id="' + t.id + '">Done</button>' + (t.carried || (t.day && t.day < S.today) ? '<button class="btn" data-tg="doneprev" data-id="' + t.id + '" title="Ticked off as done on ' + esc(shortDate(prevWorkday())) + '">' + prevWorkdayLabel() + '</button>' : '') + '<button class="btn warn" data-tg="delete" data-id="' + t.id + '">Delete</button><button class="linkbtn" data-tg="skip" data-id="' + t.id + '">Skip</button></div></div>';
   }).join('') : '<div class="empty rv-empty">All reviewed ✓</div>';
@@ -834,7 +855,7 @@ function renderTriage() {
     '<div class="rv-grid"><div class="rv-days">' +
     '<div class="rv-meet"><h4>Meetings today</h4><div class="row"><input type="time" id="rv_mt_time" aria-label="Starts"><input type="time" id="rv_mt_end" aria-label="Ends (optional)"><input type="text" id="rv_mt_text" placeholder="Meeting"><button class="btn pri" data-tg="meet">Add</button></div></div>' +
     left + '</div><div class="rv-side">' +
-    (nSel ? '<div class="rv-bulk"><b>' + nSel + ' selected:</b><button class="btn" data-tgbulk="today">Today</button><button class="btn" data-tgbulk="tomorrow">Tomorrow</button><button class="btn" data-tgbulk="mon">Next Mon</button><button class="btn" data-tgbulk="weekend">Weekend</button><button class="btn" data-tgbulk="nodate">No date</button><button class="btn" data-tgbulk="doneprev">' + prevWorkdayLabel() + '</button><button class="btn" data-tgbulk="done">Done</button><button class="btn warn" data-tgbulk="delete">Delete</button><button class="linkbtn" data-tgbulk="clear">Clear</button></div>' :
+    (nSel ? '<div class="rv-bulk"><b>' + nSel + ' selected:</b><button class="btn" data-tgbulk="today">Today</button><button class="btn" data-tgbulk="tomorrow">Tomorrow</button><button class="btn" data-tgbulk="mon">Next Mon</button><button class="btn" data-tgbulk="weekend">This weekend</button><button class="btn" data-tgbulk="wknext">Next weekend</button><button class="btn" data-tgbulk="nodate">No date</button><button class="btn" data-tgbulk="doneprev">' + prevWorkdayLabel() + '</button><button class="btn" data-tgbulk="done">Done</button><button class="btn warn" data-tgbulk="delete">Delete</button><button class="linkbtn" data-tgbulk="clear">Clear</button></div>' :
       (items.length > 1 ? '<div class="rv-bulk meta"><button class="linkbtn" data-tgbulk="all">Select all</button></div>' : '')) +
     '<div class="rv-list">' + right + bumpedNote() + '</div></div></div></div>';
   document.body.appendChild(d);
@@ -879,7 +900,7 @@ function triageAct(a, val, id, ids) {
     else if (a === 'doneprev') { var pw = prevWorkday(); list.push([x, Object.assign({ state: 'done', day: pw, carried: '', done_at: pw + 'T16:00:00' }, extra)]); }
     else if (a === 'delete') list.push([x, null]);
     // Weekend: "This weekend (either day)" of the coming weekend (today if it's Saturday or Sunday)
-    else if (a === 'weekend') { var w = dow(S.today); list.push([x, Object.assign({ day: w === 6 || w === 0 ? S.today : addDays(S.today, 6 - w), carried: '', span: 'weekend' }, extra)]); }
+    else if (a === 'weekend' || a === 'wknext') list.push([x, Object.assign({ day: weekendDay(a === 'wknext'), carried: '', span: 'weekend' }, extra)]);
     else if (day !== undefined) list.push([x, Object.assign({ day: day, carried: '', span: '' }, extra)]);
   });
   if (list.length) change(list);
@@ -1099,12 +1120,14 @@ function replanColumns() {
 // ---- Lists view (outline on the left, day boxes on the right) -----------------------
 function listView() {
   if (S.replan) return replanView();
+  if (S.hiddenPg) return hiddenView();
   var folded = json(store('folded'), {}) || {};
   var html = '<div class="listwrap' + (S.plan ? ' plan' : '') + '"><div>';
   html += '<div class="listbar"><button class="btn" data-act="addcat" data-p="">+ Category</button><button class="btn" data-act="toggledone">' + (S.showDone ? 'Hide done' : 'Show done') + '</button>' +
     '<button class="btn" data-act="foldall">Fold all</button><button class="btn" data-act="openall">Open all</button>' +
     '<button class="btn' + (S.plan ? ' pri' : '') + '" data-act="plan">' + (S.plan ? 'Close plan mode' : 'Plan the week') + '</button>' +
-    '<button class="btn" data-act="replan" title="Only this list\'s tasks for the rest of this week, with the days left">Replan week</button></div>';
+    '<button class="btn" data-act="replan" title="Only this list\'s tasks for the rest of this week, with the days left">Replan week</button>' +
+    '<button class="btn" data-act="hiddenpg">Hidden (' + hiddenTop(S.list).length + ')</button></div>';
   (function walk(parent, depth, level) {
     // A category's own tasks and labels come first, right under its heading; its subcategories after them
     // (otherwise the own tasks were drawn below the last subcategory and looked like they belonged to it).
@@ -1126,6 +1149,7 @@ function listView() {
       } else if (t.kind === 'task' || t.kind === 'event') {
         if (t.state === 'done' && !S.showDone) return;
         if (t.work_of) return;   // "work on" sessions only show on their days
+        if (hid(t)) return;      // hidden until its show date (see the Hidden page)
         html += taskRow(t, level, { showDay: true, showNote: false });
         walk(t.id, depth, level + 1);
       }
@@ -1134,6 +1158,27 @@ function listView() {
   html += '</div>';
   html += S.plan ? planColumns() : dropColumn();
   return html + '</div>';
+}
+
+// Hidden tasks of a list (patch 25): the ones hidden themselves (their subtasks come along under them), soonest first.
+function hiddenTop(list) {
+  return all().filter(function (t) { var p = S.tasks[t.parent]; return t.list === list && t.kind === 'task' && t.hidden === 'yes' && t.state !== 'done' && hid(t) && !t.work_of && !(p && p.kind === 'task' && hid(p)); })
+    .sort(function (a, b) { var x = showFrom(a) || '9999', y = showFrom(b) || '9999'; return x < y ? -1 : x > y ? 1 : Number(a.pos) - Number(b.pos); });
+}
+// The Hidden page (Lists → Hidden): every hidden task of this list, with when it shows up.
+function hiddenView() {
+  var ts = hiddenTop(S.list);
+  var html = '<div class="listwrap"><div><div class="listbar"><button class="btn" data-act="hiddenpg">Back to ' + esc(LISTS[S.list]) + '</button></div>' +
+    '<h3 class="hidh">Hidden tasks</h3>';
+  if (!ts.length) html += '<p class="empty">No hidden tasks in this list. Use "Hide until relevant" in a task\'s ⋯ menu to hide one.</p>';
+  ts.forEach(function (t) {
+    var sf = showFrom(t);
+    html += '<div class="hidrow"><div class="hidmeta"><span>' + (sf ? 'Shows from ' + esc(shortDate(sf)) : 'Hidden until you show it') + '</span>' +
+      '<button class="linkbtn" data-act="unhide" data-id="' + t.id + '">Show now</button></div><ul class="tasks">' + taskRow(t, 0, { showDay: true, showPath: true, showNote: false });
+    (function subs(pid, level) { kids(t.list, pid).forEach(function (k) { if (k.kind !== 'task' || (k.state === 'done' && !S.showDone)) return; html += taskRow(k, level, { showDay: true }); subs(k.id, level + 1); }); })(t.id, 1);
+    html += '</ul></div>';
+  });
+  return html + '</div></div>';
 }
 
 // Day boxes to drop onto: this week (from the day you're on) and next week's Monday
@@ -1354,7 +1399,7 @@ function openMenu(id, anchor) {
   m.innerHTML = (isCat ? '' :
     // Top: "Done yesterday" (Done Friday on Sat–Mon), like the review card; only for tasks
     (t.kind === 'task' ? '<div class="row"><button class="btn" data-mact="doneprev" title="Ticked off as done on ' + esc(shortDate(prevWorkday())) + '">' + prevWorkdayLabel() + '</button></div>' : '') +
-    '<div class="row"><button class="btn" data-mv="today">Today</button><button class="btn" data-mv="tomorrow">Tomorrow</button><button class="btn" data-mv="mon">Next Mon</button><button class="btn" data-mv="week">+1 week</button><button class="btn" data-mv="sat">Saturday</button><button class="btn" data-mv="">No date</button></div>' +
+    '<div class="row"><button class="btn" data-mv="today">Today</button><button class="btn" data-mv="tomorrow">Tomorrow</button><button class="btn" data-mv="mon">Next Mon</button><button class="btn" data-mv="week">+1 week</button><button class="btn" data-mv="wkthis">This weekend</button><button class="btn" data-mv="wknext">Next weekend</button><button class="btn" data-mv="">No date</button></div>' +
     '<div class="two"><label>Day' + dIn('id="m_day"', t.day) + '</label>' + (t.kind === 'event' ? '<label>Starts (fixed time)<input type="time" id="m_time" value="' + esc(String(t.time).split('-')[0]) + '"></label>' : '<span></span>') + '</div>' +   // times only on old fixed times (patch 24)
     (t.kind === 'task' ? '<label>Backup days (only if not done by then)</label><input type="hidden" id="m_bk" value="' + esc(backups(t).join(',')) + '"><div class="bkchips" id="m_bkl">' + bkChips(backups(t)) + '</div>' +
       '<div class="row">' + dIn('id="m_bkd"', '') + '<button class="btn" data-mact="bkadd">Add backup day</button></div>' : '') +
@@ -1366,6 +1411,8 @@ function openMenu(id, anchor) {
       '<label>Colour</label><span class="swatches">' + [1, 2, 3, 4, 5, 6].map(function (n) { return '<button class="g' + n + (catColor(t) === n ? ' on' : '') + '" data-mcolor="' + n + '" aria-label="Colour ' + n + '"></button>'; }).join('') + '</span>' : '') +
     (isCat ? '' :
       '<div class="two"><label>Deadline' + dIn('id="m_dl"', t.deadline) + '</label><label>Counter (out of)<input type="number" id="m_cnt" min="0" value="' + esc(t.count_of) + '"></label></div>' +
+      (t.kind === 'task' ? '<div class="two"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="m_hid" ' + (t.hidden === 'yes' ? 'checked' : '') + ' style="width:auto"> Hide until relevant</label>' +
+        '<label>Show from' + dIn('id="m_sf"', t.show_from) + '</label></div><p class="mhint">Empty "Show from": 1 week before the day, or 2 weeks before the deadline.</p>' : '') +
       '<label>Tags (comma separated)<input id="m_tags" value="' + esc(shownTags(t).join(', ')) + '"></label>' +
       '<label>Note (short, shown in Claude\'s files)<input id="m_note" value="' + esc(t.note) + '"></label>' +
       '<label>Details (only shown when you open them; not in Claude\'s files)<textarea id="m_det" rows="3" placeholder="Where to go, contact info, links…">' + esc(t.details) + '</textarea></label>' +
@@ -1388,7 +1435,7 @@ function openMenu(id, anchor) {
 // "Subtask of" in the ⋯ menu: open tasks in the same category (change the category first to pick from another one).
 function subOfField(t) {
   var cur = S.tasks[t.parent] && S.tasks[t.parent].kind === 'task' ? t.parent : '', cat = nearestCat(t), mine = descendants(t.id);
-  var opts = all().filter(function (x) { return isTask(x) && !x.work_of && x.id !== t.id && x.list === t.list && mine.indexOf(x.id) === -1 && nearestCat(x) === cat && (x.state !== 'done' || x.id === cur); })
+  var opts = all().filter(function (x) { return isTaskAll(x) && !x.work_of && x.id !== t.id && x.list === t.list && mine.indexOf(x.id) === -1 && nearestCat(x) === cat && (x.state !== 'done' || x.id === cur); })
     .sort(function (a, b) { return Number(a.pos) - Number(b.pos); });
   return '<label>Subtask of<select id="m_subof"><option value="">(not a subtask)</option>' + opts.map(function (x) {
     var txt = String(x.text); return '<option value="' + x.id + '"' + (x.id === cur ? ' selected' : '') + '>' + esc(txt.length > 60 ? txt.slice(0, 58) + '…' : txt) + '</option>'; }).join('') + '</select></label>' +
@@ -1519,6 +1566,7 @@ function menuSave(id) {
       patch.backup_days = patch.day ? bl.filter(function (x, i, a) { return x > patch.day && a.indexOf(x) === i; }).join(',') : '';
     }
     patch.must = $('m_must').checked ? 'yes' : ''; patch.span = $('m_wk').checked ? 'weekend' : '';
+    if ($('m_hid')) { patch.hidden = $('m_hid').checked ? 'yes' : ''; patch.show_from = patch.hidden ? v('m_sf') : ''; }
     if (patch.day !== t.day) patch.carried = '';
     var newList = v('m_list'), newCat = v('m_cat');
     var curSub = S.tasks[t.parent] && S.tasks[t.parent].kind === 'task' ? t.parent : '', subOf = v('m_subof');
@@ -1532,6 +1580,9 @@ function menuSave(id) {
     if (patch.list) descendants(id).forEach(function (d) { list.push([d, { list: newList }]); });
     change(list);
     noteCat(id);
+    // Ticked "Hide until relevant" but the show date has already come: say so (patch 25)
+    if (patch.hidden === 'yes' && S.tasks[id] && !hid(S.tasks[id])) toast('Its show date (' + shortDate(showFrom(S.tasks[id])) + ') has already come, so it still shows');
+    else if (patch.hidden === 'yes' && t.hidden !== 'yes') toast('Hidden until ' + (showFrom(S.tasks[id]) ? shortDate(showFrom(S.tasks[id])) : 'you show it') + ' (Lists → Hidden)');
   } else {
     if ($('m_sort')) patch.sort = v('m_sort');
     if ($('m_parent') && v('m_parent') !== (t.parent || '')) { patch.parent = v('m_parent'); patch.pos = String(Date.now()); }
@@ -1648,7 +1699,7 @@ function showResults(q) {
   var old2 = (S.archive || []).filter(function (t) { return !S.tasks[t.id] && t.kind !== 'category' && t.kind !== 'header' && match(t); })
     .sort(function (a, b) { return String(b.done_at) < String(a.done_at) ? -1 : 1; }).slice(0, 20);
   var d = document.createElement('div'); d.className = 'results'; d.id = 'results';
-  d.innerHTML = (hits.length || old2.length) ? hits.map(function (t) { return '<div data-act="hit" data-id="' + t.id + '"><span>' + (t.state === 'done' ? '✓ ' : '') + esc(t.text) + '</span><small>' + esc(LISTS[t.list] || '') + (pathText(t) ? ' › ' + esc(pathText(t)) : '') + (t.day ? ' · ' + shortDate(t.day) : '') + '</small></div>'; }).join('') +
+  d.innerHTML = (hits.length || old2.length) ? hits.map(function (t) { return '<div data-act="hit" data-id="' + t.id + '"><span>' + (t.state === 'done' ? '✓ ' : '') + esc(t.text) + '</span><small>' + esc(LISTS[t.list] || '') + (pathText(t) ? ' › ' + esc(pathText(t)) : '') + (t.day ? ' · ' + shortDate(t.day) : '') + (hid(t) ? ' · ' + hidLabel(t) : '') + '</small></div>'; }).join('') +
     old2.map(function (t) { return '<div data-act="archhit" data-id="' + esc(t.id) + '"><span>✓ ' + esc(t.text) + '</span><small>Archive · done ' + esc(t.done_at ? shortDate(String(t.done_at).slice(0, 10)) : '') + '</small></div>'; }).join('') +
     (S.archive === null ? '<div><small>Searching the archive too…</small></div>' : '') : '<div><small>' + (S.archive === null ? 'Searching…' : 'Nothing found') + '</small></div>';
   document.body.appendChild(d);
@@ -1712,7 +1763,9 @@ document.addEventListener('click', function (e) {
   // Buttons inside the ⋯ menu
   if (el.dataset.mv !== undefined && menu) {
     var mid = menu.dataset.id, to = el.dataset.mv;
-    if (to === 'week') moveTo([mid], addDays(S.tasks[mid].day || S.today, 7)); else moveTo([mid], bulkTarget(to));
+    if (to === 'week') moveTo([mid], addDays(S.tasks[mid].day || S.today, 7));
+    else if (to === 'wkthis' || to === 'wknext') moveTo([mid], weekendDay(to === 'wknext'), { span: 'weekend' });
+    else moveTo([mid], bulkTarget(to));
     closeMenu(); return;
   }
   if (el.dataset.mact && menu) {
@@ -1722,7 +1775,7 @@ document.addEventListener('click', function (e) {
     if (a === 'save') menuSave(id0);
     if (a === 'close') closeMenu();
     if (a === 'del') {
-      var dt0 = S.tasks[id0], inside = descendants(id0).filter(function (x) { return S.tasks[x] && isTask(S.tasks[x]); }).length;
+      var dt0 = S.tasks[id0], inside = descendants(id0).filter(function (x) { return S.tasks[x] && isTaskAll(S.tasks[x]); }).length;
       if ((dt0.kind === 'category' || dt0.kind === 'header') && inside && !confirm('Delete "' + dt0.text + '" and the ' + inside + ' task(s) inside it? (Ctrl+Z undoes it.)')) return;
       change([[id0, null]]); closeMenu(); toast('Deleted (Ctrl+Z to undo)');
     }
@@ -1787,7 +1840,9 @@ document.addEventListener('click', function (e) {
   else if (act === 'prev' || act === 'next') { var step = S.view === 'day' ? 1 : 7; S.date = addDays(S.date, act === 'prev' ? -step : step); render(); }
   else if (act === 'goday') { S.date = el.dataset.d; S.view = 'day'; render(); }
   else if (act === 'weekend') { S.view = 'weekend'; render(); }
-  else if (act === 'list') { S.list = el.dataset.l; S.view = 'lists'; render(); }
+  else if (act === 'list') { S.list = el.dataset.l; S.view = 'lists'; S.hiddenPg = false; render(); }
+  else if (act === 'hiddenpg') { S.hiddenPg = !S.hiddenPg; S.replan = false; render(); }
+  else if (act === 'unhide') { change([[id, { hidden: '', show_from: '' }]]); toast('Shown on the board again'); }
   else if (act === 'jump') { var c = $('c_' + id); if (c) c.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
   else if (act === 'tray') { S.trayOpen = !S.trayOpen; renderTray(); }
   else if (act === 'arrseen' || act === 'arrtask') {
@@ -1840,7 +1895,8 @@ document.addEventListener('click', function (e) {
   else if (act === 'sugg') { var q = $('qa'); q.value = q.value.replace(/#[^\s#]*$/, '#' + el.dataset.v.replace(/\s+/g, '-') + ' '); q.focus(); renderSugg(''); }
   else if (act === 'hit') {
     var t = S.tasks[id]; var rr = $('results'); if (rr) rr.remove();
-    if (t.day) { S.date = t.day; S.view = 'day'; } else { S.list = t.list; S.view = 'lists'; S.showDone = t.state === 'done'; }
+    if (hid(t)) { S.list = t.list; S.view = 'lists'; S.hiddenPg = true; S.replan = false; }   // hidden: show it on the Hidden page
+    else if (t.day) { S.date = t.day; S.view = 'day'; } else { S.list = t.list; S.view = 'lists'; S.hiddenPg = false; S.showDone = t.state === 'done'; }
     render();
     setTimeout(function () { var row = document.querySelector('.task[data-id="' + id + '"]'); if (row) { row.scrollIntoView({ block: 'center' }); row.classList.add('sel'); setTimeout(function () { row.classList.remove('sel'); }, 1500); } }, 50);
   }
@@ -1932,7 +1988,7 @@ document.addEventListener('dragover', function (e) {
 function dropZone(tgt, e) {
   var r = tgt.getBoundingClientRect(), f = (e.clientY - r.top) / (r.height || 1);
   var t = S.tasks[tgt.dataset.id], d = S.tasks[dragId];
-  var canNest = t && isTask(t) && !t.work_of && d && isTask(d) && !d.work_of && !tgt.closest('#triage');
+  var canNest = t && isTaskAll(t) && !t.work_of && d && isTaskAll(d) && !d.work_of && !tgt.closest('#triage');
   if (canNest && f > 0.3 && f < 0.7) return 'inside';
   return f >= 0.5 ? 'after' : 'before';
 }
@@ -1965,7 +2021,7 @@ document.addEventListener('drop', function (e) {
   if ((kind === 'day' || kind === 'weekend') && tgt.dataset.day && !S.triage) {
     var bday = tgt.dataset.day;
     if (e.ctrlKey || e.metaKey) { addBackup(ids, bday); S.sel = {}; toast(shortDate(bday) + ' added as a backup day'); return; }
-    if (S.view === 'lists' && !S.replan && kind === 'day' && ids.every(function (id) { var x = S.tasks[id]; return x && isTask(x) && x.state !== 'done' && x.day && x.day >= S.today && bday > x.day; })) {
+    if (S.view === 'lists' && !S.replan && kind === 'day' && ids.every(function (id) { var x = S.tasks[id]; return x && isTaskAll(x) && x.state !== 'done' && x.day && x.day >= S.today && bday > x.day; })) {
       addBackup(ids, bday); S.sel = {};
       actionToast(shortDate(bday) + ' added as backup day', 'Move instead', function () { undo(); moveTo(ids, bday, { span: '' }); });
       return;
