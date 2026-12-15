@@ -1593,6 +1593,10 @@ function menuSave(id) {
 }
 
 // ---- Quick add ---------------------------------------------------------------------
+// The list the quick-add box belongs to (patch 27): the Weekend tab = Weekend list, the Lists view = the list
+// that is open. Other views (Today, Week …) belong to no list, so they suggest categories from every list.
+function qaListName(l) { return l === 'ideas' ? 'Ideas list' : LISTS[l]; }
+function qaHomeList() { return S.view === 'weekend' ? 'weekend' : (S.view === 'lists' ? S.list : ''); }
 function parseQuick(text) {
   var o = { text: [], day: S.view === 'lists' ? '' : S.date, time: '', must: '', deadline: '', tags: [], parent: '', list: S.view === 'lists' ? S.list : 'main', span: '' };
   if (S.view === 'weekend') { o.day = weekendSat(); o.list = 'weekend'; o.span = 'weekend'; }
@@ -1601,7 +1605,7 @@ function parseQuick(text) {
   // "else thu" / "else 20/11": a backup day (if not done by then). Several are fine: "tue, else thu, else mon".
   var setDay = function (d) { if (elseNext) { if (d) o.backups.push(d); elseNext = false; } else { o.day = d; dayWord = true; } };
   var words = text.split(/\s+/);
-  var cats = categories('main').concat(categories('weekend')).concat(categories('ideas'));
+  var cats = categories('main').concat(categories('weekend')).concat(categories('ideas')), home = qaHomeList();
   for (var i = 0; i < words.length; i++) {
     var w = words[i], lw = w.toLowerCase();
     // "\tomorrow": a backslash keeps the word as plain text (the backslash itself is removed)
@@ -1630,8 +1634,8 @@ function parseQuick(text) {
         var parts = name.split('/'), last = parts.pop().trim(), up = parts.pop().trim();
         c = cats.filter(function (x) { var pp = S.tasks[x.t.parent]; return x.t.text.toLowerCase() === last && pp && pp.text.toLowerCase() === up; })[0] || null;
       }
-      // Same name in several places: the one highest up (top level first) wins
-      var byDepth = function (a, b) { return a.depth - b.depth; };
+      // Same name in several places: one in the box's own list wins (patch 27), then the one highest up (top level first)
+      var byDepth = function (a, b) { return ((a.t.list === home ? 0 : 1) - (b.t.list === home ? 0 : 1)) || (a.depth - b.depth); };
       if (!c) c = cats.filter(function (x) { return x.t.text.toLowerCase() === name; }).sort(byDepth)[0] || cats.filter(function (x) { return x.t.text.toLowerCase().indexOf(name) === 0; }).sort(byDepth)[0];
       if (c) { o.parent = c.t.id; o.list = c.t.list; } else o.tags.push(name);
       continue;
@@ -1641,6 +1645,8 @@ function parseQuick(text) {
   o.text = o.text.join(' ').trim();
   // A day word (today, sunday, on 20/11 …) means that exact day, not "either day this weekend"
   if (dayWord) o.span = '';
+  // A #category from another list moves the task to that list: remember which, so quick add can ask first (patch 27)
+  o.otherList = home && o.list !== home ? o.list : '';
   o.backups = o.backups.filter(function (d, i, a) { return o.day && d > o.day && a.indexOf(d) === i; }).sort();
   return o;
 }
@@ -1655,6 +1661,9 @@ function quickAdd(text, parentOverride) {
   if (!o.text) return;
   // A time makes it a calendar event (patch 24; fixed times are gone). false = keep the text in the box.
   if (o.time) return CAL.quick(o.day || S.today, o.time, o.text) ? undefined : false;
+  // Weekend tab / Lists view with a category from another list: ask before the task goes there (patch 27).
+  // Cancel keeps the text in the box, so you can remove the #category and press Enter again.
+  if (o.otherList && o.parent && S.tasks[o.parent] && !confirm('The category "' + S.tasks[o.parent].text + '" is on the ' + qaListName(o.otherList) + ', so the task will go there, not on the ' + qaListName(qaHomeList()) + '.\n\nAdd it anyway?')) return false;
   var id = newId();
   // No #category: use the last category you used (if it is in the same list)
   if (!parentOverride && !o.parent) { var lc = lastCatFor(o.list); if (lc) o.parent = lc; }
@@ -1669,7 +1678,8 @@ function lastCatFor(list) { var lc = store('lastcat'); return lc && S.tasks[lc] 
 function renderQaCat() {
   var el = $('qacat'), q = $('qa'); if (!el || !q) return;
   var o = parseQuick(q.value || ''), c = o.parent || lastCatFor(o.list);
-  el.textContent = c && S.tasks[c] ? '→ ' + S.tasks[c].text : '';
+  // A category from another list also names that list (patch 27): "→ SPARK (Main to-do list)"
+  el.textContent = c && S.tasks[c] ? '→ ' + S.tasks[c].text + (o.otherList ? ' (' + LISTS[o.otherList] + ')' : '') : '';
 }
 function renderSugg(val) {
   var m = val.match(/#([^\s#]*)$/), box = $('sugg');
@@ -1677,8 +1687,10 @@ function renderSugg(val) {
   renderQaCat();
   if (!m) { box.innerHTML = ''; return; }
   var q = m[1].replace(/[-_]/g, ' ').toLowerCase(), seen = {}, out = [];
-  // Categories; when a name is used more than once, the deeper ones are shown with their parent ("Admin › PhD")
-  var allCats = categories('main').concat(categories('weekend')).concat(categories('ideas')), count = {};
+  // Categories; when a name is used more than once, the deeper ones are shown with their parent ("Admin › PhD").
+  // In the Weekend tab and the Lists view, only the categories of that list are suggested (patch 27).
+  var home = qaHomeList();
+  var allCats = home ? categories(home) : categories('main').concat(categories('weekend')).concat(categories('ideas')), count = {};
   allCats.forEach(function (c) { var k = c.t.text.toLowerCase(); count[k] = (count[k] || 0) + 1; });
   allCats.slice().sort(function (a, b) { return a.depth - b.depth; }).forEach(function (c) {
     var n = c.t.text, k = n.toLowerCase(); if (k.indexOf(q) !== 0) return;
