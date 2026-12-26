@@ -53,7 +53,7 @@
       withSuccessHandler: function (f) { return runner(f, fail); },
       withFailureHandler: function (g) { return runner(ok, g); }
     };
-    ['api_getData', 'api_save', 'api_resolveArrival', 'api_saveSettings', 'api_runUpdate', 'api_getArchive'].forEach(function (name) {
+    ['api_getData', 'api_save', 'api_resolveArrival', 'api_saveSettings', 'api_runUpdate', 'api_getArchive', 'api_downloadBackup'].forEach(function (name) {
       r[name] = function () { call(name, Array.prototype.slice.call(arguments), ok, fail); };
     });
     return r;
