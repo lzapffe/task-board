@@ -1321,10 +1321,41 @@ function settingsView() {
     }).join('') +
     (guide() ? '<div class="srow"><label>Always</label><span class="meta">Ctrl+Z undo · Alt+click a circle: started · ↓/↑ also move between tasks once one is picked · Esc closes menus · Ctrl/Cmd-click selects several tasks · Shift+click selects a range</span></div>' : '') + '</section>' +
     CAL.settingsHtml() +
+    // Download backup: the whole Hub sheet as an Excel file (remote.gs makes it).
+    '<section><h3>Backup</h3><div class="srow"><label>Your tasks as an Excel file</label><button class="btn" data-act="dlbackup"' + (S.dlBusy ? ' disabled' : '') + '>' + (S.dlBusy ? 'Making the file…' : 'Download backup') + '</button></div>' +
+      '<div class="srow"><label></label><span class="meta">Saved in your browser\'s download folder. The calendar is not included.</span></div></section>' +
     // Only in the GitHub Pages version: forget the key on this device.
     (window.TB_REMOTE ? '<section><h3>This device</h3><div class="srow"><label>Connection</label><button class="btn" data-act="forget">Forget the key on this device</button></div>' +
       '<div class="srow"><label></label><span class="meta">Removes the hub link and the app key from this browser, so this device can no longer open your tasks. Use it on a shared or borrowed computer. To connect again you need the hub link and the app key.</span></div></section>' : '') +
     '</div>';
+}
+// Download backup: saves any waiting changes first, then gets the Excel file from the hub and
+// hands it to the browser as a normal download.
+function downloadBackup(tries) {
+  tries = tries || 0;
+  if (!tries) { if (S.dlBusy) return; S.dlBusy = true; if (S.view === 'settings') render(); }
+  function end(msg, err) { S.dlBusy = false; setSave(msg, err); if (S.view === 'settings') { render(); setSave(msg, err); } }
+  // Changes not saved yet: save them and look again in a second (gives up after 20 seconds).
+  if (!quiet()) {
+    if (tries >= 20) { end('No backup made: your last changes aren\'t saved yet', true); return; }
+    if (!S.saving) flush();
+    setTimeout(function () { downloadBackup(tries + 1); }, 1000);
+    return;
+  }
+  setSave('Making the backup…');
+  google.script.run.withSuccessHandler(function (f) {
+    try {
+      // The file arrives as text (base64); turn it back into a real file.
+      var bin = atob(f.data), bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      var url = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+      var a = document.createElement('a');
+      a.href = url; a.download = f.name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+      end('Backup downloaded');
+    } catch (e) { end('Couldn\'t save the backup: ' + e.message, true); }
+  }).withFailureHandler(function (e) { end('Couldn\'t make the backup: ' + e.message, true); }).api_downloadBackup();
 }
 function saveSetting(k, v) {
   S.settings[k] = String(v);
@@ -1888,6 +1919,7 @@ document.addEventListener('click', function (e) {
     var cur = pills.indexOf(S.tasks[id].status);
     change([[id, { status: cur + 1 >= pills.length ? '' : pills[cur + 1] }]]);
   }
+  else if (act === 'dlbackup') downloadBackup();
   else if (act === 'forget') { if (window.TB_forget) window.TB_forget(); }
   else if (act === 'mode') { var lt = S.settings.theme !== 'light'; saveSetting('theme', lt ? 'light' : 'dark'); applyLook(); render(); }
   else if (act === 'tagcolor') { var cols = json(S.settings.tag_colors, {}); cols[el.dataset.tag] = Number(el.dataset.n); saveSetting('tag_colors', JSON.stringify(cols)); render(); }
