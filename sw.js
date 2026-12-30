@@ -1,8 +1,9 @@
-/* Task board service worker: lets the app install and open fast.
+/* Task board service worker: lets the app install and open fast, also offline.
    It only caches the page's own files. Calls to Google (your tasks) are
-   never cached, and the page files are fetched fresh first when online,
-   so updates you upload to GitHub show up on the next open. */
-var CACHE = 'taskboard-v31';
+   never cached here (the offline copy of your board is kept by the page
+   itself, in the browser's storage), and the page files are fetched fresh
+   first when online, so updates you upload to GitHub show up on the next open. */
+var CACHE = 'taskboard-v32';
 var FILES = ['./', 'index.html', 'styles.css', 'connect.css', 'connect.js', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 
 // Save the page files when the app is installed.
@@ -27,5 +28,6 @@ self.addEventListener('fetch', function (e) {
     var copy = res.clone();
     caches.open(CACHE).then(function (c) { c.put(e.request, copy); });
     return res;
-  }).catch(function () { return caches.match(e.request); }));
+  // Offline: the saved copy. ignoreSearch (rev3e) finds app.js also when the page asks for app.js?v=…
+  }).catch(function () { return caches.match(e.request, { ignoreSearch: true }); }));
 });
