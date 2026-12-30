@@ -20,6 +20,9 @@ var S = {
   undo: [],             // stack of [{id, before}] (before = copy, or null if created)
   dirty: {},            // id -> true (to save)
   deleted: {},          // id -> true (to delete)
+  base: {},             // id -> the task as the sheet last had it (JSON), to send only what changed (rev3e)
+  inflight: {},         // ids being saved right now
+  health: null,         // when the background jobs last ran (rev3e)
   saving: false,
   loadedAt: 0,
   waitKey: null,        // shortcut being changed in Settings
@@ -63,8 +66,9 @@ function fd(d) { return d.toISOString().slice(0, 10); }
 function addDays(s, n) { var d = pd(s); d.setUTCDate(d.getUTCDate() + n); return fd(d); }
 function dow(s) { return pd(s).getUTCDay(); }
 function mondayOf(s) { return addDays(s, -((dow(s) + 6) % 7)); }
-function longDate(s) { var d = pd(s); return DAYS[d.getUTCDay()] + ' ' + d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()]; }
-function shortDate(s) { var d = pd(s); return DAYS[d.getUTCDay()].slice(0, 3) + ' ' + d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()].slice(0, 3); }
+// Both tolerate text that isn't a date (rev3e): they show it as it is instead of stopping the page.
+function longDate(s) { if (!/^\d{4}-\d{2}-\d{2}$/.test(s || '')) return String(s || ''); var d = pd(s); return DAYS[d.getUTCDay()] + ' ' + d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()]; }
+function shortDate(s) { if (!/^\d{4}-\d{2}-\d{2}$/.test(s || '')) return String(s || ''); var d = pd(s); return DAYS[d.getUTCDay()].slice(0, 3) + ' ' + d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()].slice(0, 3); }
 // ---- Dates typed in Norwegian order (dd.mm.yyyy) --------------------------------------
 // ISO (2026-11-15) → 15.11.2026
 function noDate(iso) { return /^\d{4}-\d{2}-\d{2}$/.test(iso || '') ? iso.slice(8, 10) + '.' + iso.slice(5, 7) + '.' + iso.slice(0, 4) : ''; }
@@ -78,7 +82,10 @@ function parseNo(s) {
   var d = +m[1], mo = +m[2], y = m[3] ? +m[3] : +S.today.slice(0, 4); if (y < 100) y += 2000;
   var dt = new Date(Date.UTC(y, mo - 1, d));
   if (dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
-  return dt.toISOString().slice(0, 10);
+  var iso = dt.toISOString().slice(0, 10);
+  // No year: the next time that date comes (rev3e), the same as in quick add. "05.01" in December = next January.
+  if (!m[3] && iso < S.today) { var n = parseNo(d + '.' + mo + '.' + (y + 1)); if (n) return n; }
+  return iso;
 }
 // A date field: a text box shown as dd.mm.yyyy (a click opens the small calendar).
 function dIn(attrs, iso, ph) { return '<input type="text" class="dfield" inputmode="numeric" autocomplete="off" placeholder="' + (ph || 'dd.mm.yyyy') + '" value="' + esc(noDate(iso)) + '" ' + attrs + '>'; }
@@ -132,7 +139,13 @@ function drawCal(c) {
 }
 function isoWeek(s) { var d = pd(s); var n = (d.getUTCDay() + 6) % 7; d.setUTCDate(d.getUTCDate() - n + 3); var f = new Date(Date.UTC(d.getUTCFullYear(), 0, 4)); return 1 + Math.round(((d - f) / 864e5 - 3 + ((f.getUTCDay() + 6) % 7)) / 7); }
 function nowIso() { var d = new Date(); var p = function (n) { return String(n).padStart(2, '0'); }; return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + 'T' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()); }
-function newId() { return 't' + Date.now().toString(36).slice(-6) + Math.floor(Math.random() * 1296).toString(36); }
+// A random id (rev3e), so two tasks made in the same moment can't get the same id.
+function newId() {
+  var c = window.crypto || window.msCrypto;
+  if (c && c.randomUUID) return 't' + c.randomUUID().replace(/-/g, '').slice(0, 12);
+  var b = new Uint8Array(6); c.getRandomValues(b);
+  return 't' + Array.prototype.map.call(b, function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
+}
 function json(s, fb) { try { return JSON.parse(s); } catch (e) { return fb; } }
 function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
 function tagsOf(t) { return String(t.tags || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean); }
@@ -174,11 +187,16 @@ function weekendDay(next) {
 function timeText(s) { return esc(String(s || '').replace('-', '–')); }
 
 // Links in task text and details become clickable (shown as the site name).
+// The link is found in the plain text first and escaped afterwards (rev3e), so a link in quotes works.
 function linkify(text) {
-  return esc(text).replace(/https?:\/\/[^\s<]+[^\s<.,;:!?)\]]/g, function (u) {
-    var host = u.replace(/^https?:\/\//, '').split(/[\/?#]/)[0].replace(/^www\./, '');
-    return '<a class="lnk" href="' + u + '" target="_blank" rel="noopener noreferrer" title="' + u + '">' + host + ' ↗</a>';
-  });
+  var re = /https?:\/\/[^\s<>"'`]+[^\s<>"'`.,;:!?)\]]/g, out = '', last = 0, m;
+  text = String(text == null ? '' : text);
+  while ((m = re.exec(text))) {
+    var u = m[0], host = u.replace(/^https?:\/\//, '').split(/[\/?#]/)[0].replace(/^www\./, '');
+    out += esc(text.slice(last, m.index)) + '<a class="lnk" href="' + esc(u) + '" target="_blank" rel="noopener noreferrer" title="' + esc(u) + '">' + esc(host) + ' ↗</a>';
+    last = m.index + u.length;
+  }
+  return out + esc(text.slice(last));
 }
 // Category colour (1–6 from the tag palette): its own, else its top category's, else picked from its id.
 function catColor(cat) {
@@ -239,6 +257,8 @@ function pathText(t) {
   while (p && g++ < 20) { if (p.kind !== 'task') names.unshift(p.text); p = S.tasks[p.parent]; }
   return names.join(' › ');
 }
+// True when a is b, or sits somewhere inside b (rev3e, to refuse drops that would make a loop).
+function within(a, b) { var g = 0; while (a && g++ < 50) { if (a === b) return true; a = S.tasks[a] ? S.tasks[a].parent : ''; } return false; }
 function descendants(id) {
   var out = [];
   all().forEach(function (t) { if (t.parent === id) { out.push(t.id); out = out.concat(descendants(t.id)); } });
@@ -260,28 +280,85 @@ function categories(list) {
 }
 
 // ---- Loading and saving ------------------------------------------------
+// Since rev3e (30 Dec 2026):
+// - S.base holds each task as the sheet last had it. A save sends only what this device changed
+//   since then, and the server merges it, so a newer change from another device isn't overwritten.
+// - Changes not saved yet are also kept in this browser (tb_pending) until the server confirms them,
+//   so closing the page, a reload or a lost connection doesn't lose them.
+// - A copy of the board is kept in this browser (tb_cache, unless switched off in Settings), so the
+//   board opens and works without a connection. Changes made offline are saved when you're back online.
+var PEND_K = 'tb_pending', CACHE_K = 'tb_cache', OFF_K = 'tb_offline';
+function offlineOn() { return store(OFF_K) !== 'off'; }
+function savePending() {
+  var rows = {}, base = {}, del = [];
+  Object.keys(Object.assign({}, S.dirty, S.inflight || {}, S.deleted)).forEach(function (id) {
+    if (S.tasks[id] && !S.deleted[id]) { rows[id] = S.tasks[id]; if (S.base[id]) base[id] = S.base[id]; }
+    else del.push(id);
+  });
+  try {
+    if (!Object.keys(rows).length && !del.length) localStorage.removeItem(PEND_K);
+    else localStorage.setItem(PEND_K, JSON.stringify({ rows: rows, base: base, deleted: del }));
+  } catch (e) { /* private window: kept in memory only */ }
+}
+// Takes the server's answer (or the copy saved in this browser) into the board.
+function takeData(d, keep) {
+  var old = S.tasks;
+  S.tasks = {};
+  d.tasks.forEach(function (t) { S.tasks[t.id] = t; S.base[t.id] = JSON.stringify(t); });
+  // Tasks changed since the load started (or not saved yet) keep this device's version.
+  Object.keys(keep || {}).forEach(function (id) { if (old[id]) S.tasks[id] = old[id]; else delete S.tasks[id]; });
+  var prevToday = S.today;
+  S.arrivals = d.arrivals || []; S.settings = d.settings || {}; S.today = d.today; S.lastRun = d.lastRun; S.health = d.health || null;
+  if (!S.date) S.date = d.today;
+  // New day while the board stayed open: move from yesterday to today.
+  if (prevToday && prevToday !== S.today && S.date === prevToday) S.date = S.today;
+}
+// Changes left in this browser from last time (the page was closed or offline before they were saved).
+function takePending() {
+  if (S.pendingTaken) return;
+  S.pendingTaken = true;
+  var p = json(store(PEND_K), null); if (!p) return;
+  Object.keys(p.rows || {}).forEach(function (id) { S.tasks[id] = p.rows[id]; if (p.base && p.base[id]) S.base[id] = p.base[id]; else delete S.base[id]; S.dirty[id] = true; });
+  (p.deleted || []).forEach(function (id) { delete S.tasks[id]; delete S.dirty[id]; S.deleted[id] = true; });
+  if (Object.keys(S.dirty).length || Object.keys(S.deleted).length) scheduleSave();
+}
+// On start: show the copy saved in this browser straight away (if there is one), then load.
+function startFromCache() {
+  var c = offlineOn() ? json(store(CACHE_K), null) : null;
+  if (!c || !c.tasks) return;
+  takeData(c, null);
+  var lt = localToday(); if (lt > S.today) { S.today = lt; S.date = lt; }
+  S.cacheAt = c.at; S.fromCache = true;
+  takePending(); applyLook(); render();
+}
 function load(fresh) {
   var fn = fresh ? 'api_runUpdate' : 'api_getData';
   setSave(fresh ? 'Updating…' : 'Loading…');
-  S.touched = {};   // tasks changed while this load is on its way (see keepLocal below)
+  // Tasks changed while this load is on its way, or still waiting to be saved, keep this device's version.
+  S.touched = Object.assign({}, S.dirty, S.deleted, S.inflight || {});
   google.script.run.withSuccessHandler(function (d) {
-    // The answer was read from the sheet before any change made in the meantime, so for tasks
-    // changed since the load started (or not saved yet) the board keeps its own version.
-    var keep = Object.assign({}, S.touched || {}, S.dirty, S.deleted, S.inflight || {}), old = S.tasks;
+    var keep = Object.assign({}, S.touched || {}, S.dirty, S.deleted, S.inflight || {});
+    var keepBase = {}; Object.keys(keep).forEach(function (id) { if (S.base[id]) keepBase[id] = S.base[id]; });
     S.touched = null;
-    S.tasks = {};
-    d.tasks.forEach(function (t) { S.tasks[t.id] = t; });
-    Object.keys(keep).forEach(function (id) { if (old[id]) S.tasks[id] = old[id]; else delete S.tasks[id]; });
-    var prevToday = S.today;
-    S.arrivals = d.arrivals; S.settings = d.settings; S.today = d.today; S.lastRun = d.lastRun;
-    if (!S.date) S.date = d.today;
-    // New day while the board stayed open: move from yesterday to today.
-    if (prevToday && prevToday !== S.today && S.date === prevToday) S.date = S.today;
-    S.loadedAt = Date.now();
+    takeData(d, keep);
+    Object.keys(keepBase).forEach(function (id) { S.base[id] = keepBase[id]; });
+    takePending();
+    S.loadedAt = Date.now(); S.offline = false; S.fromCache = false; S.loadErr = '';
+    if (offlineOn()) { try { localStorage.setItem(CACHE_K, JSON.stringify({ at: Date.now(), today: d.today, lastRun: d.lastRun, tasks: d.tasks, arrivals: d.arrivals, settings: d.settings, health: d.health })); } catch (e) { /* too big or private window */ } }
     applyLook();
-    setSave('');
+    setSave(Object.keys(S.dirty).length ? 'Unsaved' : '');
     render();   // render() opens the morning review card if it hasn't been shown today (maybeCard)
-  }).withFailureHandler(function (e) { S.touched = null; setSave('Couldn\'t load: ' + e.message, true); })[fn]();
+    if (Object.keys(S.dirty).length || Object.keys(S.deleted).length) scheduleSave();
+  }).withFailureHandler(function (e) {
+    S.touched = null; S.loadErr = e.message;
+    if (S.today) { S.offline = true; setSave('Offline', true); render(); }
+    else showLoadError(e.message);
+  })[fn]();
+}
+// The first load failed and there is no copy on this device: say so, with a button to try again.
+function showLoadError(msg) {
+  var m = $('main'); setSave('Couldn\'t load', true);
+  if (m) m.innerHTML = '<div class="warnline" role="alert">Couldn\'t load your tasks (' + esc(msg) + '). <button class="btn" data-act="reload">Try again</button></div>';
 }
 // Loads the Done archive once (for Stats and search), then runs cb.
 function loadArchive(cb) {
@@ -296,26 +373,67 @@ function loadArchive(cb) {
 }
 var saveTimer = null;
 function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(flush, 700); setSave('Unsaved'); }
+// The fields this device changed since the sheet's version (all fields for a new task).
+function changedOf(t) {
+  var b = S.base[t.id] ? json(S.base[t.id], null) : null;
+  return Object.keys(t).filter(function (k) { return k !== 'updated' && (!b || String(b[k] == null ? '' : b[k]) !== String(t[k] == null ? '' : t[k])); });
+}
 function flush() {
   if (S.saving) { scheduleSave(); return; }
-  var ids = Object.keys(S.dirty), del = Object.keys(S.deleted);
-  if (!ids.length && !del.length) return;
-  var rows = ids.filter(function (id) { return S.tasks[id]; }).map(function (id) { return S.tasks[id]; });
+  var ids = Object.keys(S.dirty).filter(function (id) { return S.tasks[id]; }), del = Object.keys(S.deleted);
+  if (!ids.length && !del.length) { S.dirty = {}; return; }
+  // Offline: wait for the connection (the changes stay in this browser meanwhile).
+  if (navigator.onLine === false) { setSave('Offline: saved on this device', true); return; }
+  var items = ids.map(function (id) {
+    var t = S.tasks[id], b = S.base[id] ? json(S.base[id], {}) : null;
+    return { row: Object.assign({}, t), base: b ? b.updated || '' : '', changed: changedOf(t) };
+  });
   S.dirty = {}; S.deleted = {}; S.saving = true; setSave('Saving…');
   S.inflight = {}; ids.concat(del).forEach(function (id) { S.inflight[id] = true; });
+  savePending();
   google.script.run.withSuccessHandler(function (r) {
-    S.saving = false; S.inflight = {};
-    setSave(r.skipped && r.skipped.length ? 'Saved (' + r.skipped.length + ' changed elsewhere, reload)' : 'Saved');
+    S.saving = false; S.inflight = {}; S.offline = false;
+    var redraw = false, msgs = [];
+    r = r || {};
+    (r.rows || []).forEach(function (row) {
+      S.base[row.id] = JSON.stringify(row);
+      // The sheet's version (merged with other changes) replaces this device's copy, unless it was changed again meanwhile.
+      if (!S.dirty[row.id] && !S.deleted[row.id] && S.tasks[row.id]) {
+        var mine = S.tasks[row.id], diff = Object.keys(row).some(function (k) { return k !== 'updated' && String(row[k]) !== String(mine[k] == null ? '' : mine[k]); });
+        S.tasks[row.id] = row; if (diff) redraw = true;
+      }
+    });
+    if (!r.rows) items.forEach(function (it) { S.base[it.row.id] = JSON.stringify(it.row); });   // an older server
+    (r.gone || []).forEach(function (id) { if (!S.dirty[id]) { delete S.tasks[id]; delete S.base[id]; redraw = true; } });
+    del.forEach(function (id) { if (!S.tasks[id]) delete S.base[id]; });
+    if ((r.gone || []).length) msgs.push((r.gone.length === 1 ? 'A task was' : r.gone.length + ' tasks were') + ' deleted on another device, so not saved');
+    if ((r.refused || []).length) msgs.push('A task can\'t be put inside itself, so it stayed where it was');
+    if ((r.skipped || []).length) msgs.push(r.skipped.length + ' changed elsewhere, reload');
+    savePending();
+    setSave(msgs.length ? 'Saved (' + msgs.join('; ') + ')' : 'Saved', !!msgs.length);
+    if (redraw) render();
+    if (Object.keys(S.dirty).length || Object.keys(S.deleted).length) scheduleSave();
   }).withFailureHandler(function (e) {
     S.saving = false; S.inflight = {};
-    rows.forEach(function (t) { S.dirty[t.id] = true; });
-    del.forEach(function (id) { S.deleted[id] = true; });
-    setSave('Couldn\'t save, retrying', true);
-    setTimeout(flush, 5000);
-  }).api_save({ rows: rows, deleted: del });
+    // Put the changes back in the queue, but the newest action wins: a task deleted since stays
+    // deleted, and a deletion that was undone since is sent as the task again.
+    ids.forEach(function (id) { if (!S.deleted[id] && S.tasks[id]) S.dirty[id] = true; });
+    del.forEach(function (id) { if (S.tasks[id]) S.dirty[id] = true; else S.deleted[id] = true; });
+    savePending();
+    S.offline = navigator.onLine === false || /No connection/.test(e.message);
+    setSave(S.offline ? 'Offline: saved on this device' : 'Couldn\'t save, retrying', true);
+    if (!S.offline) setTimeout(flush, 5000);
+  }).api_save({ v: 2, items: items, deleted: del });
 }
+// Back online: send what was saved on this device, and load again.
+window.addEventListener('online', function () { if (Object.keys(S.dirty).length || Object.keys(S.deleted).length) flush(); if (S.offline || S.fromCache) load(false); });
 function setSave(txt, err) { var el = $('savestate'); if (el) { el.textContent = txt; el.className = 'savestate' + (err ? ' err' : ''); } }
-window.addEventListener('beforeunload', function () { flush(); });
+// Closing the page: try to save, and ask first if something isn't saved yet (rev3e). The changes are
+// also kept in this browser, so they are sent the next time the board opens here.
+window.addEventListener('beforeunload', function (e) {
+  savePending(); flush();
+  if (Object.keys(S.dirty).length || S.saving || Object.keys(S.deleted).length) { e.preventDefault(); e.returnValue = ''; return ''; }
+});
 // The computer window often stays open overnight: check for a new day when the window gets focus,
 // when it becomes visible again, and every 5 minutes, and reload once when the date has changed.
 function localToday() { return nowIso().slice(0, 10); }
@@ -328,6 +446,7 @@ function newDayCheck() {
 function onWake() {
   if (newDayCheck()) return;
   if (quiet() && Date.now() - S.loadedAt > 120000) load(false);
+  CAL.wake();   // rev3e: the calendar is fetched again too
 }
 window.addEventListener('focus', onWake);
 document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') onWake(); });
@@ -358,7 +477,7 @@ function change(list) {
     t.updated = now; S.dirty[id] = true;
   });
   if (entry.length) { S.undo.push(entry); if (S.undo.length > 60) S.undo.shift(); }
-  scheduleSave(); render();
+  savePending(); scheduleSave(); render();
 }
 // Extra changes that go with a change (and are undone with it):
 // - a task moves to another day → its unfinished subtasks that were on the same day move with it
@@ -375,6 +494,8 @@ function followChanges(list) {
     if (patch === null) { openSessions().forEach(function (x) { add(x.id, null); }); return; }
     if (patch.day !== undefined && patch.backup_days === undefined && t.backup_days && patch.day !== t.day)
       patch.backup_days = patch.day ? backups(t).filter(function (b) { return b > patch.day; }).join(',') : '';
+    // A task moved to another list takes its subtasks with it (rev3e), so none are left behind out of sight.
+    if (patch.list !== undefined && patch.list !== t.list) descendants(id).forEach(function (d) { if (S.tasks[d]) add(d, { list: patch.list }); });
     if (patch.day !== undefined && patch.day !== t.day && t.day) {
       descendants(id).forEach(function (d) {
         var x = S.tasks[d];
@@ -382,6 +503,10 @@ function followChanges(list) {
       });
     }
     if (patch.state === 'done' && t.state !== 'done' && !t.work_of) openSessions().forEach(function (x) { add(x.id, null); });
+    // Ticking a task ticks its open subtasks too (rev3e, Q4).
+    if (patch.state === 'done' && t.state !== 'done') descendants(id).forEach(function (d) { var x = S.tasks[d]; if (x && isTaskAll(x) && x.state !== 'done') add(d, Number(x.count_of) > 0 ? { state: 'done', count: x.count_of } : { state: 'done' }); });
+    // Moved to a weekday: no longer a whole-weekend task, whichever button did it (rev3e, D4).
+    if (patch.day && patch.span === undefined && t.span === 'weekend' && dow(patch.day) !== 6 && dow(patch.day) !== 0) patch.span = '';
   });
   return list.concat(extra);
 }
@@ -393,7 +518,7 @@ function undo() {
     if (e.before) { S.tasks[e.id] = Object.assign({}, e.before, { updated: now }); S.dirty[e.id] = true; delete S.deleted[e.id]; }
     else { delete S.tasks[e.id]; delete S.dirty[e.id]; S.deleted[e.id] = true; }
   });
-  scheduleSave(); render(); toast('Undone');
+  savePending(); scheduleSave(); render(); toast('Undone');
 }
 function blank() {
   return { id: '', list: 'main', parent: '', kind: 'task', pos: String(Date.now()), text: '', day: '', time: '', span: '', deadline: '', must: '', state: 'open', count: '', count_of: '', tags: '', note: '', source: 'App', carried: '', created: '', updated: '', done_at: '', status: '', next: '', keep_days: '', details: '', sort: '', color: '', work_of: '', backup_days: '', bumped_from: '', bumped_on: '' };
@@ -421,6 +546,8 @@ function cycle(id, mode) {
     if (t.day === S.today) patch.day = '';
     delete S.autoDay[id];
   }
+  // Done (rev3e): the same shared rules as the review card and the selection bar (doneList below).
+  if (next === 'done' && mode !== 'start' && t.state !== 'done') patch = doneList([id])[0][1];
   var cel = S.settings.celebrate || 'all';
   if (next === 'done' && cel !== 'off') {
     // Gentle effect on the task, which stays in place for a moment before moving to "Done".
@@ -432,16 +559,9 @@ function cycle(id, mode) {
     }, 1300);
   }
   noteCat(id);
-  var list = [[id, patch]], burstEl = null;
-  if ((patch.state === 'done') && t.parent && S.tasks[t.parent] && S.tasks[t.parent].kind === 'task') {
-    var p = S.tasks[t.parent];
-    var sibs = kids(p.list, p.id).filter(isTaskAll);
-    if (sibs.every(function (s) { return s.id === id || s.state === 'done'; }) && p.state !== 'done') { list.push([p.id, { state: 'done' }]); burstEl = 'parent'; }
-  }
+  var list = patch.state === 'done' && t.state !== 'done' ? doneList([id]) : [[id, patch]], burstEl = null;
+  if (list.length > 1 && t.parent && list.some(function (c) { return c[0] === t.parent; })) burstEl = 'parent';
   if (patch.state === 'done' && kids(t.list, t.id).some(isTaskAll)) burstEl = 'parent';
-  // A "work on" session ticked off: the big task counts as started
-  var big = t.work_of && S.tasks[t.work_of];
-  if (patch.state === 'done' && big && (big.state || 'open') === 'open') list.push([big.id, { state: 'started' }]);
   var row = document.querySelector('.task[data-id="' + id + '"]');
   var block = row && row.closest('.block');
   change(list);
@@ -450,6 +570,36 @@ function cycle(id, mode) {
     if (burstEl && nb) burst(nb);
     else if (nb && !nb.classList.contains('break') && !nb.querySelector('.task:not([data-s="done"])')) burst(nb);
   }
+}
+// Ticking off tasks (rev3e): one set of rules for the circle, the review card and the selection bar.
+// - a task with a counter gets its counter filled;
+// - done ahead of time (a future day) moves to today; done on a past day stays there and counts on that day;
+//   no day yet (and not a subtask) goes on today, so it shows in today's Done;
+// - its backup days are cleared;
+// - the last open subtask ticks its parent too, and a "work on" session marks its big task as started.
+// (Open subtasks of a ticked task are ticked too, in followChanges.) extra(id) adds fields, like a category.
+function doneList(ids, extra) {
+  var list = [], seen = {};
+  ids.forEach(function (id) {
+    var t = S.tasks[id]; if (!t) return;
+    var patch = Object.assign({ state: 'done' }, extra ? extra(id) : {});
+    if (Number(t.count_of) > 0) patch.count = t.count_of;
+    if (isTaskAll(t) && t.state !== 'done') {
+      if (patch.day === undefined && t.day && t.day > S.today) { patch.day = S.today; patch.carried = ''; }
+      else if (patch.day === undefined && t.day && t.day < S.today && !patch.done_at) patch.done_at = t.day + 'T16:00:00';
+      else if (patch.day === undefined && !t.day && !(t.parent && S.tasks[t.parent] && S.tasks[t.parent].kind === 'task')) { patch.day = S.today; patch.carried = ''; S.autoDay[id] = true; }
+      if (t.backup_days) patch.backup_days = '';
+    }
+    seen[id] = true; list.push([id, patch]);
+  });
+  ids.forEach(function (id) {
+    var t = S.tasks[id]; if (!t) return;
+    var p = t.parent && S.tasks[t.parent];
+    if (p && p.kind === 'task' && p.state !== 'done' && !seen[p.id] && kids(p.list, p.id).filter(isTaskAll).every(function (x) { return seen[x.id] || x.state === 'done'; })) { seen[p.id] = true; list.push([p.id, { state: 'done' }]); }
+    var big = t.work_of && S.tasks[t.work_of];
+    if (big && (big.state || 'open') === 'open' && !seen[big.id]) { seen[big.id] = true; list.push([big.id, { state: 'started' }]); }
+  });
+  return list;
 }
 function plusOne(id) {
   var t = S.tasks[id], n = Math.min(Number(t.count || 0) + 1, Number(t.count_of));
@@ -499,6 +649,7 @@ function renderTop() {
   else if (S.view === 'lists') { title = LISTS[S.list]; sub = 'Drag tasks onto a day on the right'; }
   else if (S.view === 'categories') { title = 'Categories'; sub = 'Status and what moved'; }
   else if (S.view === 'stats') { title = 'Stats'; sub = 'What you got done'; }
+  else if (S.view === 'repeating') { title = 'Repeating tasks'; sub = 'From the Recurring tab of the hub sheet'; }   // rev3e
   else if (S.view === 'calendar') { title = CAL.title(); sub = 'Calendar'; }   // patch 23
   else { title = 'Settings'; sub = ''; }
   var arrows = ['day', 'week', 'weekend'].indexOf(S.view) !== -1;
@@ -524,11 +675,24 @@ function renderTop() {
 function setTopHeight() { var t = $('top'); if (t) document.documentElement.style.setProperty('--toph', t.offsetHeight + 'px'); }
 window.addEventListener('resize', setTopHeight);
 function renderBanner() {
-  var b = $('banner');
-  var show = S.lastRun !== S.today && dow(S.today) !== 0;
-  b.hidden = !show;
-  if (show) b.innerHTML = 'Today\'s morning update hasn\'t run yet (it runs between 07:00 and 08:00). <button class="btn" data-act="runupdate">Run update now</button>';
+  var b = $('banner'), lines = [];
+  // Offline (rev3e): the board shows the copy saved on this device.
+  if (S.offline || S.fromCache) {
+    var at = S.cacheAt ? new Date(S.cacheAt) : null, tm = at ? ' from ' + shortDate(localDay(at)) + ' ' + ('0' + at.getHours()).slice(-2) + ':' + ('0' + at.getMinutes()).slice(-2) : '';
+    lines.push(S.offline ? 'No connection: showing the copy saved on this device' + (S.fromCache ? tm : '') + '. Your changes are kept here and saved when you\'re back online. <button class="btn" data-act="reload">Try again</button>' : 'Loading… (showing the copy saved on this device' + tm + ')');
+  }
+  if (S.lastRun !== S.today && dow(S.today) !== 0 && !S.offline && !S.fromCache) lines.push('Today\'s morning update hasn\'t run yet (it runs between 07:00 and 08:00). <button class="btn" data-act="runupdate">Run update now</button>');
+  // Warnings when a background job hasn't run (rev3e). Nothing is shown while all is well.
+  var h = S.health;
+  if (h && !S.offline && !S.fromCache) {
+    if (h.morningError) lines.push('The morning update stopped with an error (' + esc(h.morningError) + '). <button class="btn" data-act="runupdate">Run update now</button>');
+    if (h.snapDirty && h.snapAt && h.now - h.snapAt > 2 * 3600000) lines.push('Claude\'s copy of your lists hasn\'t been updated since ' + esc(shortDate(localDay(new Date(h.snapAt)))) + '. Claude may see old tasks.');
+    if (h.backupAt && h.now - h.backupAt > 8 * 86400000) lines.push('The weekly backup hasn\'t run since ' + esc(shortDate(localDay(new Date(h.backupAt)))) + '.');
+  }
+  b.hidden = !lines.length;
+  b.innerHTML = lines.map(function (l) { return '<div>' + l + '</div>'; }).join('');
 }
+function localDay(d) { return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
 function renderTray() {
   var tr = $('tray'), a = S.arrivals;
   tr.hidden = !a.length;
@@ -622,6 +786,7 @@ function renderMain() {
   else if (S.view === 'weekend') m.innerHTML = weekendView();
   else if (S.view === 'categories') m.innerHTML = catView();
   else if (S.view === 'stats') m.innerHTML = statsView();
+  else if (S.view === 'repeating') m.innerHTML = repeatingView();
   else if (S.view === 'calendar') CAL.render();
   else m.innerHTML = settingsView();
 }
@@ -682,6 +847,7 @@ function dayView(date) {
   var ord = orderIndex();
   var onDay = {}; tasks.forEach(function (t) { onDay[t.id] = true; });
   var html = '<div class="printhead"><h2>' + esc(longDate(date)) + '</h2><p>' + CAL.printLine(date) + '</p></div>';   // the day's calendar (patch 24)
+  html += CAL.notice();   // rev3e: the calendar didn't load, or a change isn't saved yet
 
   // Morning review bar (today only): carried-over and unsorted tasks not yet reviewed
   if (date === S.today && !S.triage) {
@@ -786,12 +952,13 @@ function reviewItems() {
   all().forEach(function (t) {
     if (!isTask(t) || t.state === 'done' || handled.indexOf(t.id) !== -1) return;
     if (S.triage && S.triage.skipped[t.id]) return;
-    if (t.parent && S.tasks[t.parent] && S.tasks[t.parent].kind === 'task') return;
-    var why = '';
+    var why = '', sub = t.parent && S.tasks[t.parent] && S.tasks[t.parent].kind === 'task';
     if (t.deadline && t.deadline < S.today) why = 'Overdue: was due ' + shortDate(t.deadline);
     else if (t.day === S.today && t.carried && t.carried < S.today) why = 'Carried over since ' + shortDate(t.carried);
     else if (t.day === S.today && !topCat(t)) why = 'Not sorted into a category yet';
     else if (t.deadline && t.deadline <= soon && (!t.day || t.day > t.deadline)) why = 'Due ' + shortDate(t.deadline) + (t.day ? ', but planned ' + shortDate(t.day) : ', not planned yet');
+    // Subtasks only come up for their own deadline (rev3e), so an overdue subtask isn't missed.
+    if (sub && !(t.deadline && t.deadline <= soon)) return;
     if (why) out.push({ t: t, why: why });
   });
   return out;
@@ -895,7 +1062,7 @@ function triageAct(a, val, id, ids) {
     var catEl = document.querySelector('[data-tgcat="' + x + '"]'), cat = catEl ? catEl.value : '';
     var extra = cat && S.tasks[cat] ? { parent: cat, list: S.tasks[cat].list } : {};
     var day = { today: S.today, tomorrow: addDays(S.today, 1), mon: nextWeekday(1), nodate: '', date: val }[a];
-    if (a === 'done') list.push([x, Object.assign({ state: 'done' }, extra)]);
+    if (a === 'done') list = list.concat(doneList([x], function () { return extra; }).filter(function (c) { return !list.some(function (l) { return l[0] === c[0]; }); }));
     // Done on the last working day: the task is ticked off on that day (it counts there in the done log)
     else if (a === 'doneprev') { var pw = prevWorkday(); list.push([x, Object.assign({ state: 'done', day: pw, carried: '', done_at: pw + 'T16:00:00' }, extra)]); }
     else if (a === 'delete') list.push([x, null]);
@@ -979,7 +1146,7 @@ function hash(s) { var h = 0; for (var i = 0; i < s.length; i++) h = (h * 33 + s
 
 // ---- Week view -----------------------------------------------------------------
 function weekView() {
-  var mon = mondayOf(S.date), html = '<div class="week">';
+  var mon = mondayOf(S.date), html = CAL.notice() + '<div class="week">';
   for (var i = 0; i < 7; i++) {
     var d = addDays(mon, i);
     // With "Show calendar" on, the day's events (and old fixed times) sit at the top of the column (patch 24)
@@ -1119,6 +1286,95 @@ function replanColumns() {
 }
 
 // ---- Lists view (outline on the left, day boxes on the right) -----------------------
+// ---- The Repeating page (rev3e, 30 Dec 2026) ----------------------------------------
+// Lists the rows of the Recurring tab: each repeating task with its rule and next date, with
+// Edit, Pause/Resume and Delete, and "+ New". Saved straight to the Recurring tab (app.gs).
+var RP_DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
+function rpRule(r) {
+  var v = String(r.value || '').trim(), n = parseInt(v, 10) || 1;
+  if (r.repeat === 'days') return n === 1 ? 'Every day' : 'Every ' + n + ' days';
+  if (r.repeat === 'weekly') return 'Every ' + (v ? v.charAt(0).toUpperCase() + v.slice(1).toLowerCase() : '?');
+  if (r.repeat === 'monthly') return 'On the ' + v + '. each month';
+  if (r.repeat === 'months') return n === 12 ? 'Once a year' : n === 1 ? 'Every month' : 'Every ' + n + ' months';
+  return r.repeat || '?';
+}
+function rpLoad() {
+  S.rp = { loading: true, rows: [], ready: true, edit: null };
+  google.script.run.withSuccessHandler(function (d) { S.rp = { rows: d.rows || [], ready: d.ready, edit: null }; if (S.view === 'repeating') render(); })
+    .withFailureHandler(function (e) { S.rp = { rows: [], ready: true, edit: null, err: e.message }; if (S.view === 'repeating') render(); }).api_getRecurring();
+}
+function repeatingView() {
+  if (!S.rp) rpLoad();
+  var rp = S.rp;
+  if (rp.loading) return '<p class="meta">Loading your repeating tasks…</p>';
+  if (rp.err) return '<div class="warnline">Couldn\'t load the repeating tasks (' + esc(rp.err) + '). <button class="btn" data-rp="reload">Try again</button></div>';
+  if (!rp.ready) return '<div class="warnline">This page needs a one-time setup: run setupApp once in the hub\'s Apps Script editor, then reload.</div>';
+  var h = '<div class="listbar"><button class="btn pri" data-rp="new">+ New repeating task</button><button class="btn" data-act="view" data-v="lists">Back to Lists</button></div>';
+  if (rp.edit === 'new') h += rpForm(null);
+  var rows = rp.rows.slice().sort(function (a, b) { return ((a.paused ? 1 : 0) - (b.paused ? 1 : 0)) || (String(a['next date'] || '9999') < String(b['next date'] || '9999') ? -1 : 1); });
+  h += '<div class="rp-list">' + (rows.length ? rows.map(function (r) {
+    if (rp.edit === r.id) return rpForm(r);
+    var where = [LISTS[r.list] && r.list !== 'main' ? LISTS[r.list] : '', r.category].filter(Boolean).join(' › ');
+    return '<div class="rp-row' + (r.paused ? ' paused' : '') + '"><div><b>' + esc(r.task) + '</b><div class="meta">' + esc(rpRule(r)) +
+      (r.paused ? ' · paused' : r['next date'] ? ' · next ' + esc(shortDate(r['next date'])) : '') + (where ? ' · ' + esc(where) : '') + '</div></div>' +
+      '<div class="rp-btns"><button class="btn" data-rp="edit" data-id="' + esc(r.id) + '">Edit</button><button class="btn" data-rp="pause" data-id="' + esc(r.id) + '">' + (r.paused ? 'Resume' : 'Pause') + '</button><button class="btn" data-rp="del" data-id="' + esc(r.id) + '">Delete</button></div></div>';
+  }).join('') : '<p class="meta">No repeating tasks yet.</p>') + '</div>';
+  return h + '<p class="meta">Pausing stops new copies; tasks already on the board stay. Changes are saved in the Recurring tab of the hub sheet.</p>';
+}
+function rpForm(r) {
+  r = r || { id: '', task: '', repeat: 'weekly', value: 'friday', 'next date': '', list: '', category: '' };
+  var rep = r.repeat || 'weekly';
+  var cats = categories('main').concat(categories('weekend')).concat(categories('ideas')).map(function (c) { return c.t.text; }).filter(function (x, i, a) { return a.indexOf(x) === i; });
+  return '<form class="rp-form" data-rpform="' + esc(r.id) + '"><label>Task<input id="rp_task" value="' + esc(r.task) + '" maxlength="300" required></label>' +
+    '<div class="rp-fr"><label>Repeats<select id="rp_rep">' + [['days', 'Every few days'], ['weekly', 'Every week'], ['monthly', 'Every month on a date'], ['months', 'Every few months']].map(function (o) { return '<option value="' + o[0] + '"' + (o[0] === rep ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select></label>' +
+    '<label id="rp_vl">' + rpValueField(rep, r.value) + '</label>' +
+    '<label>Next date' + dIn('id="rp_next"', r['next date'], 'empty = worked out from the rule') + '</label></div>' +
+    '<div class="rp-fr"><label>List<select id="rp_list">' + [['', 'Main to-do list'], ['weekend', 'Weekend list'], ['ideas', 'Ideas']].map(function (o) { return '<option value="' + o[0] + '"' + (o[0] === (r.list === 'main' ? '' : r.list || '') ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select></label>' +
+    '<label>Category (optional)<input id="rp_cat" list="rp_cats" value="' + esc(r.category) + '"><datalist id="rp_cats">' + cats.map(function (c) { return '<option value="' + esc(c) + '">'; }).join('') + '</datalist></label></div>' +
+    '<div class="rp-btns"><button class="btn pri" type="submit">Save</button><button class="btn" type="button" data-rp="cancel">Cancel</button></div></form>';
+}
+function rpValueField(rep, v) {
+  if (rep === 'weekly') return 'On<select id="rp_val">' + RP_DAYS.map(function (d) { return '<option value="' + d + '"' + (String(v || '').toLowerCase().slice(0, 3) === d.slice(0, 3) ? ' selected' : '') + '>' + d.charAt(0).toUpperCase() + d.slice(1) + '</option>'; }).join('') + '</select>';
+  if (rep === 'monthly') return 'Day of the month<input id="rp_val" type="number" min="1" max="31" value="' + esc(v || 1) + '">';
+  return (rep === 'days' ? 'Number of days' : 'Number of months (12 = once a year)') + '<input id="rp_val" type="number" min="1" max="999" value="' + esc(v || 1) + '">';
+}
+function rpSave(item) {
+  setSave('Saving…');
+  google.script.run.withSuccessHandler(function (rec) {
+    var i = S.rp.rows.map(function (x) { return x.id; }).indexOf(rec.id);
+    if (i === -1) S.rp.rows.push(rec); else S.rp.rows[i] = Object.assign({}, S.rp.rows[i], rec);
+    S.rp.edit = null; setSave('Saved'); render();
+  }).withFailureHandler(function (e) { setSave('Couldn\'t save: ' + e.message, true); }).api_saveRecurring(item);
+}
+document.addEventListener('click', function (e) {
+  var el = e.target.closest('[data-rp]'); if (!el || !S.rp) return;
+  e.preventDefault();
+  var a = el.dataset.rp, r = S.rp.rows.filter(function (x) { return x.id === el.dataset.id; })[0];
+  if (a === 'reload') { S.rp = null; render(); }
+  else if (a === 'new') { S.rp.edit = 'new'; render(); var f = $('rp_task'); if (f) f.focus(); }
+  else if (a === 'edit') { S.rp.edit = r.id; render(); }
+  else if (a === 'cancel') { S.rp.edit = null; render(); }
+  else if (a === 'pause' && r) rpSave(Object.assign({}, r, { paused: r.paused ? '' : 'yes' }));
+  else if (a === 'del' && r && confirm('Delete the repeating task "' + r.task + '"? Tasks already on the board stay.')) {
+    google.script.run.withSuccessHandler(function () { S.rp.rows = S.rp.rows.filter(function (x) { return x.id !== r.id; }); setSave('Deleted'); render(); })
+      .withFailureHandler(function (err) { setSave('Couldn\'t delete: ' + err.message, true); }).api_deleteRecurring(r.id);
+  }
+});
+document.addEventListener('change', function (e) { if (e.target.id === 'rp_rep') $('rp_vl').innerHTML = rpValueField(e.target.value, ''); });
+document.addEventListener('submit', function (e) {
+  var f = e.target.closest('[data-rpform]'); if (!f) return;
+  e.preventDefault();
+  var next = readD('rp_next'); if (next === null) return;
+  var old = S.rp.rows.filter(function (x) { return x.id === f.dataset.rpform; })[0] || {};
+  rpSave(Object.assign({}, old, { id: f.dataset.rpform, task: $('rp_task').value.trim(), repeat: $('rp_rep').value, value: $('rp_val').value, 'next date': next, list: $('rp_list').value, category: $('rp_cat').value.trim() }));
+});
+
+// Open tasks whose chain of parents doesn't lead to a list (a missing parent, or a parent loop).
+function lostTasks() {
+  var ok = {};
+  Object.keys(LISTS).forEach(function (l) { (function walk(p, g) { if (g > 30) return; kids(l, p).forEach(function (t) { if (!ok[t.id]) { ok[t.id] = true; walk(t.id, g + 1); } }); })('', 0); });
+  return all().filter(function (t) { return !ok[t.id] && isTaskAll(t) && t.state !== 'done' && !t.work_of; });
+}
 function listView() {
   if (S.replan) return replanView();
   if (S.hiddenPg) return hiddenView();
@@ -1128,7 +1384,12 @@ function listView() {
     '<button class="btn" data-act="foldall">Fold all</button><button class="btn" data-act="openall">Open all</button>' +
     '<button class="btn' + (S.plan ? ' pri' : '') + '" data-act="plan">' + (S.plan ? 'Close plan mode' : 'Plan the week') + '</button>' +
     '<button class="btn" data-act="replan" title="Only this list\'s tasks for the rest of this week, with the days left">Replan week</button>' +
-    '<button class="btn" data-act="hiddenpg">Hidden (' + hiddenTop(S.list).length + ')</button></div>';
+    '<button class="btn" data-act="hiddenpg">Hidden (' + hiddenTop(S.list).length + ')</button>' +
+    '<button class="btn" data-act="repeating" title="Your repeating tasks: see, pause and change them">Repeating</button></div>';
+  // Tasks that can't be reached from a list (a missing parent or a loop) are shown first (rev3e), so they can be dragged back.
+  var lost = lostTasks().filter(function (t) { return t.list === S.list; });
+  if (lost.length) html += '<div class="lostbox"><h3>These tasks lost their place</h3><span class="meta">Drag each one onto a category or task where it belongs.</span><ul class="tasks">' +
+    lost.map(function (t) { return taskRow(t, 0, { showDay: true }); }).join('') + '</ul></div>';
   (function walk(parent, depth, level) {
     // A category's own tasks and labels come first, right under its heading; its subcategories after them
     // (otherwise the own tasks were drawn below the last subcategory and looked like they belonged to it).
@@ -1148,7 +1409,8 @@ function listView() {
         walk(t.id, depth, level);
         html += '<div class="addline" hidden id="al_' + t.id + '"><input data-addto="' + t.id + '" placeholder="New task under ' + esc(t.text) + '"></div>';
       } else if (t.kind === 'task' || t.kind === 'event') {
-        if (t.state === 'done' && !S.showDone) return;
+        // A done task is hidden, unless something under it is still open (rev3e): then it shows, with its open subtasks.
+        if (t.state === 'done' && !S.showDone && !descendants(t.id).some(function (d) { var x = S.tasks[d]; return x && isTaskAll(x) && x.state !== 'done'; })) return;
         if (t.work_of) return;   // "work on" sessions only show on their days
         if (hid(t)) return;      // hidden until its show date (see the Hidden page)
         html += taskRow(t, level, { showDay: true, showNote: false });
@@ -1324,9 +1586,11 @@ function settingsView() {
     // Download backup: the whole Hub sheet as an Excel file (remote.gs makes it).
     '<section><h3>Backup</h3><div class="srow"><label>Your tasks as an Excel file</label><button class="btn" data-act="dlbackup"' + (S.dlBusy ? ' disabled' : '') + '>' + (S.dlBusy ? 'Making the file…' : 'Download backup') + '</button></div>' +
       '<div class="srow"><label></label><span class="meta">Saved in your browser\'s download folder. The calendar is not included.</span></div></section>' +
-    // Only in the GitHub Pages version: forget the key on this device.
-    (window.TB_REMOTE ? '<section><h3>This device</h3><div class="srow"><label>Connection</label><button class="btn" data-act="forget">Forget the key on this device</button></div>' +
-      '<div class="srow"><label></label><span class="meta">Removes the hub link and the app key from this browser, so this device can no longer open your tasks. Use it on a shared or borrowed computer. To connect again you need the hub link and the app key.</span></div></section>' : '') +
+    // This device (rev3e): the offline copy, and (GitHub Pages version) forget everything on this device.
+    '<section><h3>This device</h3><div class="srow"><label>Offline copy</label><button class="btn" data-act="offlinetog">' + (offlineOn() ? 'On · turn off' : 'Off · turn on') + '</button></div>' +
+      '<div class="srow"><label></label><span class="meta">' + (offlineOn() ? 'A copy of your board is kept in this browser, so it opens and works without a connection. Changes made offline are saved when you\'re back online.' : 'No copy is kept in this browser. The board needs a connection to open. Changes not saved yet are still kept until they are saved.') + '</span></div>' +
+    (window.TB_REMOTE ? '<div class="srow"><label>Connection</label><button class="btn" data-act="forget">Forget everything on this device</button></div>' +
+      '<div class="srow"><label></label><span class="meta">Removes the hub link, the app key, the calendar link and key, and the copy of your board from this browser, so this device can no longer open your tasks or your calendar. Use it on a shared or borrowed computer. To connect again you need the links and keys.</span></div>' : '') + '</section>' +
     '</div>';
 }
 // Download backup: saves any waiting changes first, then gets the Excel file from the hub and
@@ -1345,17 +1609,20 @@ function downloadBackup(tries) {
   setSave('Making the backup…');
   google.script.run.withSuccessHandler(function (f) {
     try {
-      // The file arrives as text (base64); turn it back into a real file.
-      var bin = atob(f.data), bytes = new Uint8Array(bin.length);
-      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      var url = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
-      var a = document.createElement('a');
-      a.href = url; a.download = f.name;
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+      saveB64File(f.name, f.data);
       end('Backup downloaded');
     } catch (e) { end('Couldn\'t save the backup: ' + e.message, true); }
   }).withFailureHandler(function (e) { end('Couldn\'t make the backup: ' + e.message, true); }).api_downloadBackup();
+}
+// The file arrives as text (base64); turn it back into a real Excel file and download it.
+function saveB64File(name, data) {
+  var bin = atob(data), bytes = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  var url = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+  var a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
 }
 function saveSetting(k, v) {
   S.settings[k] = String(v);
@@ -1447,7 +1714,7 @@ function openMenu(id, anchor) {
         '<label>Show from' + dIn('id="m_sf"', t.show_from) + '</label></div><p class="mhint">Empty "Show from": 1 week before the day, or 2 weeks before the deadline.</p>' : '') +
       '<label>Tags (comma separated)<input id="m_tags" value="' + esc(shownTags(t).join(', ')) + '"></label>' +
       '<label>Note (short, shown in Claude\'s files)<input id="m_note" value="' + esc(t.note) + '"></label>' +
-      '<label>Details (only shown when you open them; not in Claude\'s files)<textarea id="m_det" rows="3" placeholder="Where to go, contact info, links…">' + esc(t.details) + '</textarea></label>' +
+      '<label>Details (only shown when you open them; left out of Claude\'s daily lists, but kept in the hub sheet, which Claude can open)<textarea id="m_det" rows="3" placeholder="Where to go, contact info, links…">' + esc(t.details) + '</textarea></label>' +
       '<div class="row"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="m_must" ' + (t.must ? 'checked' : '') + ' style="width:auto"> Must do</label>' +
       '<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="m_if" ' + (isIfTime(t) ? 'checked' : '') + ' style="width:auto"> If time</label>' +
       '<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="m_wk" ' + (t.span === 'weekend' ? 'checked' : '') + ' style="width:auto"> Whole weekend</label></div>' +
@@ -1608,13 +1875,13 @@ function menuSave(id) {
     }
     else if (newList !== t.list) { patch.list = newList; patch.parent = ''; }
     else if (newCat !== topOrParent(t) && !(S.tasks[t.parent] && S.tasks[t.parent].kind === 'task')) { patch.parent = newCat; patch.pos = String(Date.now()); }
-    var list = [[id, patch]];
+    var list = [[id, patch]], wasHidden = t.hidden === 'yes';   // read before the change (rev3e), so the message below shows
     if (patch.list) descendants(id).forEach(function (d) { list.push([d, { list: newList }]); });
     change(list);
     noteCat(id);
     // Ticked "Hide until relevant" but the show date has already come: say so (patch 25)
     if (patch.hidden === 'yes' && S.tasks[id] && !hid(S.tasks[id])) toast('Its show date (' + shortDate(showFrom(S.tasks[id])) + ') has already come, so it still shows');
-    else if (patch.hidden === 'yes' && t.hidden !== 'yes') toast('Hidden until ' + (showFrom(S.tasks[id]) ? shortDate(showFrom(S.tasks[id])) : 'you show it') + ' (Lists → Hidden)');
+    else if (patch.hidden === 'yes' && !wasHidden) toast('Hidden until ' + (showFrom(S.tasks[id]) ? shortDate(showFrom(S.tasks[id])) : 'you show it') + ' (Lists → Hidden)');
   } else {
     if ($('m_sort')) patch.sort = v('m_sort');
     if ($('m_parent') && v('m_parent') !== (t.parent || '')) { patch.parent = v('m_parent'); patch.pos = String(Date.now()); }
@@ -1647,7 +1914,14 @@ function parseQuick(text) {
     var wd = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].indexOf(lw.slice(0, 3));
     if (w === '!') { o.must = 'yes'; continue; }
     if (w === '~') { o.tags.push('if time'); continue; }
-    if (/^\d{1,2}[:.]\d{2}(-\d{1,2}[:.]\d{2})?$/.test(w)) { o.time = w.replace(/\./g, ':'); continue; }
+    // A time is hh:mm with a colon (rev3e), so "15.11" is a date, not 15:11. An end time can follow
+    // with any dash ("14:00-15:30", "14:00–15:30"). "kl 14" or "kl. 14:30" is a time too.
+    if (/^\d{1,2}:\d{2}([-–—]\d{1,2}:\d{2})?$/.test(w)) { o.time = w.replace(/[–—]/, '-'); continue; }
+    if ((lw === 'kl' || lw === 'kl.') && words[i + 1] && /^\d{1,2}(:\d{2})?([-–—]\d{1,2}(:\d{2})?)?$/.test(words[i + 1])) {
+      o.time = words[i + 1].replace(/[–—]/, '-').split('-').map(function (x) { return x.indexOf(':') === -1 ? x + ':00' : x; }).join('-'); i++; continue;
+    }
+    // A date on its own ("15/11", "15.11", "15/11/2027") puts the task on that day (rev3e). Use \15/11 to keep it as text.
+    if (/^\d{1,2}[\/.]\d{1,2}([\/.]\d{2,4})?$/.test(w) && parseDay(w) && parseNo(w)) { setDay(parseDay(w)); continue; }
     if (lw === 'today') { setDay(S.today); continue; }
     if (lw === 'tomorrow') { setDay(addDays(S.today, 1)); continue; }
     if (lw === 'nodate') { o.day = ''; dayWord = true; continue; }
@@ -1682,16 +1956,26 @@ function parseQuick(text) {
   return o;
 }
 function parseDay(s) {
-  var m = s.match(/^(\d{1,2})[\/.](\d{1,2})(?:[\/.](\d{2,4}))?$/);
-  if (m) { var y = m[3] ? (m[3].length === 2 ? '20' + m[3] : m[3]) : S.today.slice(0, 4); var r = y + '-' + String(m[2]).padStart(2, '0') + '-' + String(m[1]).padStart(2, '0'); if (!m[3] && r < S.today) r = (Number(y) + 1) + r.slice(4); return r; }
+  // Only real dates (rev3e): "31/11" is not a date.
+  if (/^\d{1,2}[\/.]\d{1,2}([\/.]\d{2,4})?$/.test(s)) return parseNo(s.replace(/\//g, '.')) || '';
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
   return '';
 }
-function quickAdd(text, parentOverride) {
+function quickAdd(text, parentOverride, box) {
   var o = parseQuick(text);
   if (!o.text) return;
   // A time makes it a calendar event (patch 24; fixed times are gone). false = keep the text in the box.
-  if (o.time) return CAL.quick(o.day || S.today, o.time, o.text) ? undefined : false;
+  // rev3e: a small line at the bottom says so, with Undo (removes the event and puts the text back in the box).
+  if (o.time) {
+    var cid = CAL.quick(o.day || S.today, o.time, o.text);
+    if (!cid) return false;
+    undoLine('Added to the calendar' + (o.day && o.day !== S.today ? ' on ' + shortDate(o.day) : ''), function () {
+      CAL.unquick(cid);
+      var b = box || $('qa');
+      if (b) { b.value = text; if (b.closest('[hidden]')) { var al = b.closest('[hidden]'); al.hidden = false; } b.focus(); }
+    });
+    return;
+  }
   // Weekend tab / Lists view with a category from another list: ask before the task goes there (patch 27).
   // Cancel keeps the text in the box, so you can remove the #category and press Enter again.
   if (o.otherList && o.parent && S.tasks[o.parent] && !confirm('The category "' + S.tasks[o.parent].text + '" is on the ' + qaListName(o.otherList) + ', so the task will go there, not on the ' + qaListName(qaHomeList()) + '.\n\nAdd it anyway?')) return false;
@@ -1704,12 +1988,21 @@ function quickAdd(text, parentOverride) {
   noteCat(id);
   toast('Added' + (row.day ? ' to ' + shortDate(row.day) : '') + (row.parent && S.tasks[row.parent] ? ' in ' + S.tasks[row.parent].text : ''));
 }
+// A small line at the bottom of the screen with an Undo button, for 8 seconds (rev3e).
+function undoLine(msg, fn) {
+  var old = $('undoline'); if (old) old.remove();
+  var d = document.createElement('div'); d.id = 'undoline'; d.className = 'undoline'; d.setAttribute('role', 'status');
+  d.innerHTML = '<span>' + esc(msg) + '</span> · <button type="button">Undo</button>';
+  d.querySelector('button').onclick = function () { d.remove(); fn(); };
+  document.body.appendChild(d);
+  setTimeout(function () { if (d.parentNode) d.remove(); }, 8000);
+}
 function lastCatFor(list) { var lc = store('lastcat'); return lc && S.tasks[lc] && S.tasks[lc].list === list ? lc : ''; }
 // The small "→ Category" label next to quick add: where the task will go.
 function renderQaCat() {
   var el = $('qacat'), q = $('qa'); if (!el || !q) return;
   var o = parseQuick(q.value || ''), c = o.parent || lastCatFor(o.list);
-  // A category from another list also names that list (patch 27): "→ SPARK (Main to-do list)"
+  // A category from another list also names that list (patch 27): "→ Work (Main to-do list)"
   el.textContent = c && S.tasks[c] ? '→ ' + S.tasks[c].text + (o.otherList ? ' (' + LISTS[o.otherList] + ')' : '') : '';
 }
 function renderSugg(val) {
@@ -1920,14 +2213,20 @@ document.addEventListener('click', function (e) {
     change([[id, { status: cur + 1 >= pills.length ? '' : pills[cur + 1] }]]);
   }
   else if (act === 'dlbackup') downloadBackup();
-  else if (act === 'forget') { if (window.TB_forget) window.TB_forget(); }
+  else if (act === 'forget') { if (window.TB_forget) window.TB_forget(Object.keys(S.dirty).length + Object.keys(S.deleted).length + Object.keys(S.inflight || {}).length); }
+  else if (act === 'offlinetog') {
+    if (offlineOn()) { store(OFF_K, 'off'); try { localStorage.removeItem(CACHE_K); } catch (e2) { /* nothing to remove */ } setSave('The copy on this device was removed'); }
+    else { store(OFF_K, 'on'); load(false); }
+    render();
+  }
+  else if (act === 'repeating') { S.view = 'repeating'; S.rp = null; render(); }
   else if (act === 'mode') { var lt = S.settings.theme !== 'light'; saveSetting('theme', lt ? 'light' : 'dark'); applyLook(); render(); }
   else if (act === 'tagcolor') { var cols = json(S.settings.tag_colors, {}); cols[el.dataset.tag] = Number(el.dataset.n); saveSetting('tag_colors', JSON.stringify(cols)); render(); }
   else if (act === 'setkey') { S.waitKey = el.dataset.k; render(); }
   else if (act === 'bulk') {
     var sel = Object.keys(S.sel).filter(function (x) { return S.tasks[x]; }), to2 = el.dataset.to;
     if (to2 === 'delete') change(sel.map(function (x) { return [x, null]; }));
-    else if (to2 === 'done') change(sel.map(function (x) { return [x, { state: 'done' }]; }));
+    else if (to2 === 'done') change(doneList(sel));
     else if (to2 === 'must') change(sel.map(function (x) { return [x, { must: 'yes' }]; }));
     else if (to2 === 'week') change(sel.map(function (x) { return [x, { day: addDays(S.tasks[x].day || S.today, 7), carried: '' }]; }));
     else moveTo(sel, bulkTarget(to2), /^wk(this|next)$/.test(to2) ? { span: 'weekend' } : undefined);
@@ -2076,10 +2375,16 @@ document.addEventListener('drop', function (e) {
   else if (kind === 'weekend') moveTo(ids, tgt.dataset.day, { span: 'weekend' });
   else if (kind === 'cat' || (kind === 'block' && tgt.dataset.cat)) {
     var cat = tgt.dataset.cat; if (!cat || ids.indexOf(cat) !== -1) return;
+    // Never into itself or one of its own subcategories (rev3e): that would hide it and everything in it.
+    ids = ids.filter(function (id) { return !within(cat, id); });
+    if (!ids.length) { toast('A category can\'t go inside itself'); return; }
     var c = S.tasks[cat];
     change(ids.map(function (id) { return [id, { parent: cat, list: c.list, pos: String(Date.now()) }]; }));
   } else if (kind === 'task') {
     var target = S.tasks[tgt.dataset.id]; if (!target || ids.indexOf(target.id) !== -1) return;
+    // Next to its own subtask would make a task its own parent (rev3e): refused.
+    ids = ids.filter(function (id) { return !within(target.parent, id); });
+    if (!ids.length) { toast('A task can\'t go inside itself'); return; }
     var sibs = kids(target.list, target.parent).filter(function (x) { return ids.indexOf(x.id) === -1; }), idx = sibs.indexOf(target);
     var tr0 = tgt.getBoundingClientRect(), below = e.clientY > tr0.top + tr0.height / 2;
     // Above the task: between the one before and this one. Below (lower half): between this one and the next.
@@ -2127,8 +2432,9 @@ document.addEventListener('keydown', function (e) {
     }
   }
   // Quick add: Enter adds; the search box searches
-  if (e.target.id === 'qa' && e.key === 'Enter') { if (quickAdd(e.target.value) !== false) e.target.value = ''; renderSugg(''); return; }
-  if (e.target.dataset && e.target.dataset.addto && e.key === 'Enter') { quickAdd(e.target.value, e.target.dataset.addto); e.target.value = ''; setTimeout(function () { var al = $('al_' + e.target.dataset.addto); if (al) { al.hidden = false; al.querySelector('input').focus(); } }, 40); return; }
+  if (e.target.id === 'qa' && e.key === 'Enter') { if (quickAdd(e.target.value, null, e.target) !== false) e.target.value = ''; renderSugg(''); return; }
+  // Typed under a category: the text is kept in the box when it couldn't be added (rev3e), for example a time with no calendar connected.
+  if (e.target.dataset && e.target.dataset.addto && e.key === 'Enter') { if (quickAdd(e.target.value, e.target.dataset.addto, e.target) === false) return; e.target.value = ''; setTimeout(function () { var al = $('al_' + e.target.dataset.addto); if (al) { al.hidden = false; al.querySelector('input').focus(); } }, 40); return; }
   if (inField || e.ctrlKey || e.metaKey || e.altKey) return;
 
   // The shortcuts set in Settings
@@ -2224,14 +2530,14 @@ document.addEventListener('input', function (e) {
 
 // ==========================================================================================
 // ---- Calendar (patch 23, Dec 2026) -------------------------------------------------------
-// The events, week notes and colours live in a SEPARATE Google Sheet in Linn's personal
-// Google account (calendar.gs), never in the Hub sheet, so Claude can't read them.
+// The events, week notes and colours live in a SEPARATE Google Sheet in another Google
+// account (calendar.gs), never in the Hub sheet, so Claude can't read them.
 // This page talks to that script directly. Its web link and key are kept only in this
 // browser (localStorage), like the hub key in the GitHub version.
 // ==========================================================================================
 var CAL = (function () {
   var URL_K = 'tb_cal_url', KEY_K = 'tb_cal_key', PREF_K = 'tb_cal_prefs';
-  // Linn's default highlight colours (30 Nov 2026); "deadline" ones get a tick button
+  // The default highlight colours (30 Nov 2026); "deadline" ones get a tick button
   var DEF_CATS = [
     { id: 'go', name: 'Must attend', color: '#00FF00', deadline: false },
     { id: 'might', name: 'Might attend', color: '#D8E4BC', deadline: false },
@@ -2241,7 +2547,7 @@ var CAL = (function () {
     { id: 'teach', name: 'Course I am teaching', color: '#33CCCC', deadline: false }
   ];
   var TICK = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 8.4l2.4 2.4 5-5.4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-  var C = { loaded: false, loading: false, err: '', events: [], weeks: {}, cats: [], at: 0 };
+  var C = { loaded: false, loading: false, err: '', errAt: 0, events: [], weeks: {}, cats: [], at: 0, orig: {}, unsaved: {} };
   var V = { sel: '', from: '', to: '', goToday: true, connErr: '', edit: null, pending: null };
   var P = (function () { try { return JSON.parse(localStorage.getItem(PREF_K)) || {}; } catch (e) { return {}; } })();
   if (P.showTasks === undefined) P.showTasks = false;
@@ -2268,6 +2574,14 @@ var CAL = (function () {
   }
   function take(d) {
     C.events = (d.events || []).map(norm);
+    // A copy of each event as the sheet has it, to see what this device changed (rev3e).
+    C.orig = {}; C.events.forEach(function (x) { C.orig[x.id] = JSON.stringify(x); });
+    // Changes that couldn't be saved yet stay on screen, marked "not saved" (rev3e).
+    Object.keys(C.unsaved).forEach(function (id) {
+      var u = C.unsaved[id];
+      C.events = C.events.filter(function (x) { return x.id !== id; });
+      if (!u.del) C.events.push(u.ev);
+    });
     C.weeks = d.weeks || {};
     C.cats = d.colours && d.colours.length ? d.colours : JSON.parse(JSON.stringify(DEF_CATS));
     C.loaded = true; C.err = ''; C.at = Date.now();
@@ -2285,27 +2599,73 @@ var CAL = (function () {
       function (msg) {
         C.loading = false;
         if (msg === 'Wrong key') { forget(); V.connErr = 'The calendar key was not accepted. Paste the link and key again.'; }
-        else C.err = msg;
-        if (S.view === 'calendar') render();
+        else { C.err = msg; C.errAt = Date.now(); }
+        // Redraw every page (rev3e), so Today and Week say that the calendar isn't loaded.
+        window.render();
       });
   }
   // Task pages ask for the events of a day; the first ask starts the fetch (they redraw when it arrives)
-  function eventsOn(k) { if (!connected()) return []; if (!C.loaded) { if (!C.err) load(false); return []; } return itemsOn(k); }
-  // A change failed to save: say so and load the calendar again, so the screen shows what is really saved.
-  function failed(msg) { setSave('Calendar: couldn\'t save (' + msg + ')', true); load(true); }
-  function newCid() { return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
-  function putEvent(ev) {
+  // A failed fetch is tried again after a minute (rev3e), instead of never.
+  function eventsOn(k) {
+    if (!connected()) return [];
+    if (!C.loaded) { if (!C.err || Date.now() - C.errAt > 60000) load(false); return []; }
+    if (C.err && Date.now() - C.errAt > 60000) load(true);
+    return itemsOn(k);
+  }
+  // A failed save (rev3e): the change stays on screen marked "not saved", with a retry, until it is saved.
+  function failed(msg) { setSave('Calendar: couldn\'t save (' + msg + ')', true); window.render(); }
+  function newCid() { return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+  // Which fields this device changed, compared with the event as it was loaded.
+  function changedFields(ev) {
+    var o = C.orig[ev.id] ? JSON.parse(C.orig[ev.id]) : null;
+    if (!o) return null;
+    return Object.keys(ev).filter(function (k) { return k.charAt(0) !== '_' && JSON.stringify(ev[k]) !== JSON.stringify(o[k]); });
+  }
+  function clean(ev) { var o = {}; Object.keys(ev).forEach(function (k) { if (k.charAt(0) !== '_') o[k] = ev[k]; }); return o; }
+  function putEvent(ev, done) {
+    ev = clean(ev);
     var i = C.events.map(function (x) { return x.id; }).indexOf(ev.id);
     if (i === -1) C.events.push(ev); else C.events[i] = ev;
+    C.unsaved[ev.id] = { ev: ev };
     window.render();
-    api('saveEvent', [ev], function () { setSave('Saved'); }, failed);
+    var o = C.orig[ev.id] ? JSON.parse(C.orig[ev.id]) : null;
+    api('saveEvent', [ev, o ? o.updated || '' : '', changedFields(ev)], function (rec) {
+      if (C.unsaved[ev.id] && C.unsaved[ev.id].ev === ev) delete C.unsaved[ev.id];
+      var j = C.events.map(function (x) { return x.id; }).indexOf(ev.id);
+      if (rec && rec.gone) {
+        // Deleted on another device in the meantime: not brought back.
+        if (j !== -1) C.events.splice(j, 1);
+        delete C.orig[ev.id]; setSave('That calendar entry was deleted on another device', true);
+      } else if (rec && rec.id) {
+        rec = norm(rec); C.orig[rec.id] = JSON.stringify(rec);
+        if (j !== -1 && C.events[j] === ev) C.events[j] = rec;
+        setSave('Saved');
+      }
+      window.render();
+      if (done) done(rec);
+    }, failed);
   }
   function delEvent(id) {
     C.events = C.events.filter(function (x) { return x.id !== id; });
+    C.unsaved[id] = { del: true };
     window.render();
-    api('deleteEvent', [id], function () { setSave('Deleted'); }, failed);
+    api('deleteEvent', [id], function () { delete C.unsaved[id]; delete C.orig[id]; setSave('Deleted'); window.render(); }, failed);
   }
-  function forget() { ldel(URL_K); ldel(KEY_K); C.loaded = false; C.events = []; C.weeks = {}; C.cats = []; }
+  // Tries every unsaved calendar change again.
+  function retry() {
+    var u = C.unsaved; C.unsaved = {};
+    Object.keys(u).forEach(function (id) { if (u[id].del) delEvent(id); else putEvent(u[id].ev); });
+    if (C.err) { C.err = ''; load(true); }
+  }
+  // The warning line on Today and Week (rev3e): the calendar didn't load, or a change isn't saved yet.
+  function notice() {
+    if (!connected()) return '';
+    var n = Object.keys(C.unsaved).length;
+    if (n) return '<div class="c-warn" role="status">' + n + ' calendar change' + (n > 1 ? 's' : '') + ' not saved yet. <button class="btn" data-c="retrysave">Try again</button></div>';
+    if (C.err) return '<div class="c-warn" role="status">Calendar not loaded, so events may be missing. <button class="btn" data-c="retrysave">Try again</button></div>';
+    return '';
+  }
+  function forget() { ldel(URL_K); ldel(KEY_K); C.loaded = false; C.events = []; C.weeks = {}; C.cats = []; C.orig = {}; C.unsaved = {}; }
 
   // ---- Dates ------------------------------------------------------------------------------
   function isoYearWeek(k) { var th = addDays(mondayOf(k), 3); return th.slice(0, 4) + '-W' + ('0' + isoWeek(k)).slice(-2); }
@@ -2341,7 +2701,11 @@ var CAL = (function () {
       var md = x.mday ? +x.mday : a.getUTCDate();
       return md === -1 ? b.getUTCDate() === last : b.getUTCDate() === Math.min(md, last);
     }
-    if (x.rep === 'yearly') return a.getUTCDate() === b.getUTCDate() && a.getUTCMonth() === b.getUTCMonth();
+    // Yearly on 29 February: on 28 February in other years (rev3e).
+    if (x.rep === 'yearly') {
+      if (a.getUTCMonth() === 1 && a.getUTCDate() === 29 && dim(b.getUTCFullYear(), 1) === 28) return b.getUTCMonth() === 1 && b.getUTCDate() === 28;
+      return a.getUTCDate() === b.getUTCDate() && a.getUTCMonth() === b.getUTCMonth();
+    }
     return false;
   }
   // Every entry shown on day k: entries over several days on each of their days, repeats on each date
@@ -2377,7 +2741,7 @@ var CAL = (function () {
     return '<span class="c-it' + (c ? '' : ' plain') + (dn ? ' done' : '') + (extra ? ' c-x' : '') + '" role="button" tabindex="0" data-c="item" data-id="' + esc(it.id) + '" data-occ="' + it._start + '"' + hl(c) +
       ' title="' + esc((it.time ? it.time + ' ' : '') + it.text + (c ? ' · ' + c.name : '')) + '">' +
       (dl ? '<span class="c-tick' + (dn ? ' on' : '') + '" role="button" data-c="tick" data-id="' + esc(it.id) + '" data-occ="' + it._start + '" aria-label="' + (dn ? 'Mark as not done' : 'Mark as done') + '" title="' + (dn ? 'Done. Click to undo' : 'Mark as done') + '">' + (dn ? TICK : '') + '</span>' : '') +
-      lead + '<span class="c-tx">' + esc(it.text) + '</span>' +
+      lead + '<span class="c-tx">' + esc(it.text) + (C.unsaved[it.id] ? ' <em class="c-ns">(not saved)</em>' : '') + '</span>' +
       (!big && it.rep ? '<span class="c-ln" aria-label="repeats">↻</span>' : '') + (!big && it.link ? '<span class="c-ln" aria-label="has a link">🔗</span>' : '') + '</span>';
   }
   var NTH = [[1, 'first'], [2, 'second'], [3, 'third'], [4, 'fourth'], [-1, 'last']];
@@ -2402,10 +2766,10 @@ var CAL = (function () {
     var c = cat(it.cat), dl = !!(c && c.deadline), dn = dl && isDone(it);
     var tm = it._first ? (it.time ? it.time + (it.etime && !it._end ? '–' + it.etime : '') + (it._end ? ' →' : '') : '') : '→' + (it._last && it.etime ? ' ' + it.etime : '');
     var st = c ? (dl ? 'border-color:' + esc(c.color) : 'border-left-color:' + esc(c.color)) : '';
-    return '<span class="c-bd' + (dl ? ' dl' : '') + (dn ? ' dn' : '') + '" role="button" tabindex="0" data-c="item" data-id="' + esc(it.id) + '" data-occ="' + it._start + '"' + (st ? ' style="' + st + '"' : '') +
+    return '<span class="c-bd' + (dl ? ' dl' : '') + (dn ? ' dn' : '') + (C.unsaved[it.id] ? ' unsaved' : '') + '" role="button" tabindex="0" data-c="item" data-id="' + esc(it.id) + '" data-occ="' + it._start + '"' + (st ? ' style="' + st + '"' : '') +
       ' title="' + esc((it.time ? it.time + ' ' : '') + it.text + (c ? ' · ' + c.name : '')) + '">' +
       (dl ? '<span class="c-tick' + (dn ? ' on' : '') + '" role="button" data-c="tick" data-id="' + esc(it.id) + '" data-occ="' + it._start + '" aria-label="' + (dn ? 'Mark as not done' : 'Mark as done') + '">' + (dn ? TICK : '') + '</span>' : '') +
-      '<span class="c-tx">' + (tm ? '<strong>' + esc(tm) + '</strong> ' : '') + esc(it.text) + '</span></span>';
+      '<span class="c-tx">' + (tm ? '<strong>' + esc(tm) + '</strong> ' : '') + esc(it.text) + (C.unsaved[it.id] ? ' <em class="c-ns">(not saved)</em>' : '') + '</span></span>';
   }
   // Old fixed times still in the Hub (until they are moved): shown the same way, ⋯ menu to edit
   function legacy(k) { return all().filter(function (t) { return t.kind === 'event' && t.day === k; }).sort(function (a, b) { return a.time < b.time ? -1 : 1; }); }
@@ -2418,9 +2782,14 @@ var CAL = (function () {
     if (!connected()) { toast('Connect the calendar first (Calendar tab)'); return false; }
     var p = String(time || '').split('-'), t0 = parseT(p[0]), t1 = parseT(p[1] || '');
     if (!t0) { toast('Write the time as hh:mm'); return false; }
-    putEvent(norm({ id: newCid(), day: day || S.today, time: t0, end: '', etime: t1 || '', text: text, cat: '', link: '', addr: '', rep: '', every: '', wdays: [], mmode: '', mday: '', nth: '', nwd: '', until: '', skip: [], done: [] }));
-    toast('Added to the calendar' + (day && day !== S.today ? ' on ' + shortDate(day) : ''));
-    return true;
+    var id = newCid();
+    putEvent(norm({ id: id, day: day || S.today, time: t0, end: '', etime: t1 || '', text: text, cat: '', link: '', addr: '', rep: '', every: '', wdays: [], mmode: '', mday: '', nth: '', nwd: '', until: '', skip: [], done: [] }));
+    return id;
+  }
+  // Undo for quick add (rev3e): removes the event again (saved or not).
+  function unquick(id) {
+    if (C.unsaved[id] && !C.orig[id]) { delete C.unsaved[id]; C.events = C.events.filter(function (x) { return x.id !== id; }); }
+    delEvent(id);
   }
 
   // ---- Drawing ----------------------------------------------------------------------------
@@ -2488,7 +2857,7 @@ var CAL = (function () {
   }
   function connectHtml() {
     return '<form class="c-connect" data-c="connectform"><h2>Connect the calendar</h2>' +
-      '<p>The calendar is kept in its own Google Sheet in your <b>personal</b> Google account (the one with SPARK), not in the Hub. Paste the web link and the key from that calendar script. They are only saved in this browser.</p>' +
+      '<p>The calendar is kept in its own Google Sheet in your other Google account (not the hub\'s). Paste the web link and the key from that calendar script. They are only saved in this browser.</p>' +
       (V.connErr ? '<div class="c-err">' + esc(V.connErr) + '</div>' : '') +
       '<label>Calendar web link<input id="c_url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" value="' + esc(lget(URL_K)) + '"></label>' +
       '<label>Calendar key<input id="c_key" type="password" autocomplete="off"></label>' +
@@ -2603,7 +2972,16 @@ var CAL = (function () {
     else {
       // All dates: move the whole series by as much as this date was moved
       var shift = between(p.ed.occ, p.rec.day), len = p.rec.end ? between(p.rec.day, p.rec.end) : 0, start = addDays(src.day, shift);
-      putEvent(norm(Object.assign(src, p.rec, { day: start, end: len ? addDays(start, len) : '' })));
+      // Since rev3e the whole series moves: its weekdays (unless you picked new ones), and the dates
+      // you had removed or ticked, move by the same number of days.
+      var rec = Object.assign({}, p.rec);
+      if (shift) {
+        var sameWd = JSON.stringify((rec.wdays || []).slice().sort()) === JSON.stringify((src.wdays.length ? src.wdays : [dow(src.day)]).slice().sort());
+        if (rec.rep === 'weekly' && src.rep === 'weekly' && sameWd) rec.wdays = (src.wdays.length ? src.wdays : [dow(src.day)]).map(function (w) { return ((w + shift) % 7 + 7) % 7; });
+        src.skip = src.skip.map(function (d) { return addDays(d, shift); });
+        src.done = src.done.map(function (d) { return addDays(d, shift); });
+      }
+      putEvent(norm(Object.assign(src, rec, { day: start, end: len ? addDays(start, len) : '' })));
     }
     closeDlg();
   }
@@ -2660,6 +3038,8 @@ var CAL = (function () {
     if (a === 'cols') { colsDlg(); return; }
     if (a === 'weekcal') { P.weekCal = !P.weekCal; savePrefs(); window.render(); return; }
     if (a === 'retry') { C.err = ''; render(); return; }
+    if (a === 'retrysave') { retry(); return; }
+    if (a === 'calbackup') { calBackup(el); return; }
     if (a === 'earlier') {
       var m = $('main'), before = document.documentElement.scrollHeight, beforeM = m.scrollHeight;
       V.from = addDays(V.from, -26 * 7); render();
@@ -2722,9 +3102,25 @@ var CAL = (function () {
     if ((e.key === 'Enter' || e.key === ' ') && e.target.dataset && /^(item|add|tick)$/.test(e.target.dataset.c || '')) { e.preventDefault(); e.target.click(); }
   }, true);
 
+  // "Download calendar backup" (rev3e): the calendar sheet as an Excel file, straight to this device.
+  function calBackup(btn) {
+    btn.disabled = true; btn.textContent = 'Making the file…';
+    api('backup', [], function (f) {
+      btn.disabled = false; btn.textContent = 'Download calendar backup';
+      try { saveB64File(f.name, f.data); setSave('Calendar backup downloaded'); } catch (e) { setSave('Couldn\'t save the calendar backup: ' + e.message, true); }
+    }, function (msg) {
+      btn.disabled = false; btn.textContent = 'Download calendar backup';
+      setSave(/permission|authori|Unknown request/i.test(msg) ? 'The calendar script isn\'t updated yet: paste the new calendar.gs, deploy a new version and run testCalendarDownload once' : 'Calendar backup failed: ' + msg, true);
+    });
+  }
+
   return {
     render: render,
     load: load,
+    // Coming back to an open board (rev3e): fetch the calendar again if it is over 2 minutes old.
+    wake: function () { if (connected() && Date.now() - C.at > 120000) load(true); },
+    notice: notice,
+    unquick: unquick,
     connected: connected,
     // Coming into the calendar: start at today's week and fetch fresh events
     enter: function () { V.sel = ''; V.goToday = true; load(false); },
@@ -2744,12 +3140,14 @@ var CAL = (function () {
         .concat(legacy(k).map(function (e) { return '<b>' + timeText(e.time) + '</b> ' + esc(e.text); })).join(' · ');
     },
     settingsHtml: function () {
-      return '<section><h3>Calendar</h3><div class="srow"><label>On this device</label><span class="meta">' + (connected() ? 'Connected to your calendar sheet (personal Google account).' : 'Not connected. Open the Calendar tab to connect.') + '</span></div>' +
-        (connected() ? '<div class="srow"><label>Connection</label><button class="btn" data-c="reconnect">Use another link or key</button> <button class="btn" data-c="forget">Forget the calendar key on this device</button></div>' : '') +
+      return '<section><h3>Calendar</h3><div class="srow"><label>On this device</label><span class="meta">' + (connected() ? 'Connected to your calendar sheet.' : 'Not connected. Open the Calendar tab to connect.') + '</span></div>' +
+        (connected() ? '<div class="srow"><label>Connection</label><button class="btn" data-c="reconnect">Use another link or key</button> <button class="btn" data-c="forget">Forget the calendar key on this device</button></div>' +
+          '<div class="srow"><label>Backup</label><button class="btn" data-c="calbackup">Download calendar backup</button> <span class="meta">An Excel copy of your calendar sheet, saved straight to this device.</span></div>' : '') +
         '</section>';
     }
   };
 })();
 
 // ---- Start -------------------------------------------------------------------------------
+startFromCache();
 load(false);

@@ -610,7 +610,7 @@ html[data-mode="light"] { --c-daynum: #111111; --c-notecol: #9AA0AC; --c-weekend
 .c-add { position: absolute; right: 4px; bottom: 4px; display: none; background: var(--surface2); color: var(--ink); border: 1px solid var(--line); border-radius: 5px; font-size: .72rem; font-weight: 800; padding: 1px 7px; cursor: pointer; }
 .c-day:hover .c-add, .c-day:focus-within .c-add { display: block; }
 @media (hover: none) { .c-day:hover .c-add { display: none; } .c-day { padding-bottom: 5px; } }
-/* An event chip: Linn's highlight colour behind the text (solid fill on the calendar page) */
+/* An event chip: the highlight colour behind the text (solid fill on the calendar page) */
 .c-it { align-self: flex-start; max-width: 100%; display: inline-flex; align-items: center; gap: 4px; font-size: .76rem; line-height: 1.3; padding: 1px 6px; border-radius: 3px; white-space: nowrap; overflow: hidden; text-align: left; color: var(--ink); cursor: pointer; }
 .c-it .c-tx { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .c-it b { font-weight: 800; }
@@ -726,3 +726,22 @@ html[data-mode="light"] { --c-daynum: #111111; --c-notecol: #9AA0AC; --c-weekend
 .wkend.plain .c-cal .c-bd { display: inline-flex; width: auto; font-size: .86rem; padding: 2px 9px; }
 @media print { .calblock { display: none !important; } }
 .wcol .c-cal .c-bd .c-tx, .pcol .c-cal .c-bd .c-tx { white-space: normal; overflow-wrap: anywhere; }
+/* rev3e (30 Dec 2026): the Undo line at the bottom, warning lines, "not saved" marks, the Repeating page */
+.undoline { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 60; font-size: .8rem; color: var(--muted); background: var(--card, var(--bg)); border: 1px solid var(--line); border-radius: 8px; padding: 5px 12px; box-shadow: 0 2px 10px rgba(0,0,0,.25); }
+.undoline button { background: none; border: 0; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; padding: 0 2px; }
+.warnline, .c-warn { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: .82rem; color: var(--danger); border: 1px solid var(--danger); border-radius: 8px; padding: 6px 10px; margin: 0 0 10px; }
+.warnline .btn, .c-warn .btn { font-size: .78rem; padding: 2px 8px; }
+.offline { font-size: .82rem; color: var(--muted); border: 1px dashed var(--line); border-radius: 8px; padding: 6px 10px; margin: 0 0 10px; }
+.c-bd.unsaved, .c-it.unsaved { outline: 1px dashed var(--danger); }
+.c-ns { font-style: italic; color: var(--danger); font-size: .9em; }
+.lostbox { border: 1px solid var(--danger); border-radius: 10px; padding: 8px 12px; margin-bottom: 14px; }
+.lostbox h3 { margin: 0 0 4px; font-size: .9rem; color: var(--danger); }
+.rp-list { display: grid; gap: 8px; }
+.rp-row { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; align-items: center; border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
+.rp-row.paused { opacity: .6; }
+.rp-row .meta { font-size: .8rem; color: var(--muted); }
+.rp-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+.rp-form { display: grid; gap: 8px; border: 1px solid var(--accent); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
+.rp-form label { display: grid; gap: 3px; font-size: .82rem; color: var(--muted); }
+.rp-form .rp-fr { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
+@media print { .undoline, .warnline, .c-warn, .offline { display: none !important; } }

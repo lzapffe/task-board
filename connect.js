@@ -53,7 +53,8 @@
       withSuccessHandler: function (f) { return runner(f, fail); },
       withFailureHandler: function (g) { return runner(ok, g); }
     };
-    ['api_getData', 'api_save', 'api_resolveArrival', 'api_saveSettings', 'api_runUpdate', 'api_getArchive', 'api_downloadBackup'].forEach(function (name) {
+    ['api_getData', 'api_save', 'api_resolveArrival', 'api_saveSettings', 'api_runUpdate', 'api_getArchive', 'api_downloadBackup',
+      'api_getRecurring', 'api_saveRecurring', 'api_deleteRecurring'].forEach(function (name) {
       r[name] = function () { call(name, Array.prototype.slice.call(arguments), ok, fail); };
     });
     return r;
@@ -86,12 +87,22 @@
     });
   });
 
-  // "Forget the key on this device" (button in Settings).
-  window.TB_forget = function () {
-    if (!confirm('Forget the key on this device? You will need to type it again to use the board here.')) return;
-    del(APP_KEY);
-    document.getElementById('main').innerHTML = '';
-    showConnect('Key removed from this device.');
+  // "Forget everything on this device" (button in Settings). Since rev3e (30 Dec 2026) it removes the
+  // hub link, the app key, the calendar link and key, the board's offline copy and its other saved
+  // data, then reloads the page. Other pages on the same address keep their own data.
+  window.TB_forget = function (unsaved) {
+    var msg = 'Forget everything on this device? The board and the calendar will need their links and keys again here.';
+    if (unsaved) msg += '\n\n' + unsaved + ' change(s) are not saved yet and will be lost.';
+    if (!confirm(msg)) return;
+    var drop = [];
+    try {
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (/^tb_/.test(k) || k === 'lastcat' || /^(card|order|triaged):/.test(k)) drop.push(k);
+      }
+      drop.forEach(function (k) { localStorage.removeItem(k); });
+    } catch (e) { /* nothing stored */ }
+    location.reload();
   };
 
   // ---- Installable app: register the service worker (caches the page files only, never your tasks).
